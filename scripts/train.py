@@ -355,6 +355,10 @@ if args.output_dir is None:
     args.output_dir = os.path.join(project_root, 'output')
     os.makedirs(args.output_dir, exist_ok=True)
     print(f'未指定 --output_dir, 使用默认输出目录: {args.output_dir}')
+else:
+    # 显式指定的输出目录不存在时同样自动创建: 否则枚举完成后写 Step1 时才报
+    # FileNotFoundError (经 ruyituner.py 调用时外层已创建, 单独运行才会暴露)
+    os.makedirs(args.output_dir, exist_ok=True)
 
 print("计数方式:", get_inst_count_method(args.opt_tools_path, count_mode=args.count_mode))
 

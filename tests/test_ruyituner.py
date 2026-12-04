@@ -580,6 +580,38 @@ class PassSynerCountingToleranceTest(unittest.TestCase):
         self.assertIn('a.ll', str(ctx.exception))
 
 
+class TrainOutputDirTest(unittest.TestCase):
+    """train.py: 显式指定但尚不存在的 --output_dir 会自动创建."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix='ruyituner_trainout_')
+        self.tools = os.path.join(self.tmpdir, 'tools')
+        write_fake_opt(self.tools)
+        self.dataset = os.path.join(self.tmpdir, 'ds')
+        os.makedirs(self.dataset)
+        with open(os.path.join(self.dataset, 'a.ll'), 'w', encoding='utf-8') as fh:
+            # 训练阶段要求 .ll 内嵌 target triple, 架构名会进 Step1 文件名
+            fh.write('target triple = "x86_64-unknown-linux-gnu"\n' + _GOOD_IR)
+        self.passfile = os.path.join(self.tmpdir, 'passes.txt')
+        with open(self.passfile, 'w', encoding='utf-8') as fh:
+            fh.write('function(dce)\nfunction(gvn)\n')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_missing_output_dir_is_created(self):
+        out_dir = os.path.join(self.tmpdir, 'nested', 'out')
+        cmd = [sys.executable, TRAIN_PY, '--dataset', self.dataset,
+               '--opt_tools_path', self.tools, '--output_dir', out_dir,
+               '--passfile', self.passfile, '--num_workers', '1',
+               '--count_mode', 'text']
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertTrue(os.path.isdir(out_dir))
+        self.assertEqual(len([n for n in os.listdir(out_dir)
+                              if n.endswith('_EnumeratedPairs.csv')]), 1)
+
+
 class TextCountTest(unittest.TestCase):
     """get_inst_count(text): 按缩进统计指令行, 空模块为 0."""
 
