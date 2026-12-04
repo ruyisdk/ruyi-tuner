@@ -460,11 +460,11 @@ def fix_loop_nesting(pipeline: str) -> str:
 def relax_instcombine_fixpoint(pipeline: str) -> str:
     '''把管线里显式的 instcombine 换成不校验收敛的形式.
 
-    LLVM 的 instcombine 的收敛自检 (InstructionCombining.cpp) 会在"最后一轮之后仍
-    有改动"时直接 report_fatal_error, 整个 opt 退出:
+    LLVM 的 instcombine 收敛自检会在"最后一轮之后仍有改动"时直接
+    report_fatal_error, 整个 opt 退出:
     `Instruction Combining on <函数> did not reach a fixpoint after 1 iterations`;
-    触发它的 IR 本身合法 (verify 通过), 官方 opt 跑同一条管线同样会挂, 属于 LLVM 自身
-    健壮性问题而非误编译. 实测 (本仓库 x86 数据集):
+    触发它的 IR 本身合法 (verify 通过), 官方 opt 跑同一条管线同样会挂, 属于 LLVM
+    自身健壮性问题而非误编译. 实测 (本仓库 x86 数据集):
     `-passes='module(iroutliner),function(instcombine)'` 在 1_29.ll 上即命中; 不
     处理时整条候选会被当成 opt 失败——训练阶段记为组合级失败、GA 阶段回退原始 IR
     计数 (视为无收益), 合法候选被白丢.

@@ -62,6 +62,7 @@ RuyiTuner 是一款基于优化协同效应分析的 LLVM 编译优化调优工�
 │       ├── GA.py        # 遗传算法实现
 │       ├── PassSyner.py # Pass协同效应分析
 │       └── common.py    # 公共工具函数
+├── tests/               # 回归测试 (标准库 unittest, 不依赖 LLVM 工具链)
 ├── Readme.md            # 项目说明文档
 ```
 
@@ -414,6 +415,16 @@ python3 scripts/run_csibe.py \
 - 在x86环境下，训练/优化 RISC-V 数据集时，把 `--dataset` 指向 `datasets/ll_files/riscv`，并搭配面向 RISC-V 的交叉编译工具链（即默认目标为 riscv64 的 LLVM 构建），使 pass 列表与基线评分都按 RISC-V 语义执行。
 - 复用旧协同对（`--reuse_pairs`）时务必使用生成该协同对时的同一优化工具链：不同LLVM版本/构建的opt注册的pass不同，旧协同对中的pass在新opt中可能不存在或行为变化，导致GA结果劣化；工具会打印警告但不会阻止运行（全部pass都不存在时除外）。`pair_library/` 中现有 51 个协同对均由 LLVM 22.1.0-rc2 生成（x86/riscv/aarch64 各用对应架构的 22.1.0-rc2 构建），复用这些协同对时应搭配同版本的三套优化工具链。
 - 复用旧 pass 序列（`--reuse_seq`）同理：应搭配生成该序列时的优化工具链，序列中不再注册的pass会在实际编译时按失败回退直通编译（警告不阻止运行）；若换了基线工具链或编译参数（`--c_std`/`--c_flags`/`--opt-level`）重跑，基线会按新口径现场重算，缩减率与旧运行不具可比性。
+
+## 运行测试
+
+仓库自带一套基于标准库 `unittest` 的回归测试，不依赖任何 LLVM 工具链（测试内部用假 `opt` 脚本替身与 `mock` 替换外部工具），可在任意机器上运行：
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+覆盖范围：pass 列表生成（分类解析、六类剔除规则、运行时/输出可解析性验证、空模块剔除、`--keep_instrumentation`/`--extra_exclude`/`--no_parse_check`、被剔除清单的环境变量开关）、`--reuse_pairs`/`--reuse_seq` 的复用文件匹配与一致性检查、`fix_loop_nesting`/`relax_instcombine_fixpoint`、命令构造（`build_train_cmd`/`build_real_compile_cmd`）与 `run_csibe.py` 的参数透传。
 
 ## 参考文献
 
