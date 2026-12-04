@@ -14,7 +14,7 @@ RuyiTuner 是一款基于优化协同效应分析的 LLVM 编译优化调优工�
 
 2. **优化阶段** (run.py): 以训练得到的协同对为有向图搜索空间，基于遗传算法搜索最优 Pass 序列；适应度定义为相对指定优化等级基线（`--opt-level`，默认 Oz）的指令数缩减比例 `(基线指令数 - 优化后指令数) / 基线指令数`，最终输出每个文件的最优 Pass 序列、代码缩减率与当前整体平均缩减率；`--search_scope project` 时改为按文件大小加权的整体缩减率 `(Σ基线 − Σ优化后) / Σ基线`，为全部文件寻找一条公共序列。**输出产物**：project 模式下把最优 pass 序列写入 `output/Step2_<项目名>_<架构>_PassList.csv`（每行一个 pass、保持顺序），并把基线/优化后大小与整体缩减率写入 `output/Step2_<项目名>_<架构>_Result.json`，供实际编译对比阶段复用；file 模式仅逐文件打印、不落盘（对应工作流程图 4-5 部分）。
 
-3. **实际编译对比阶段** (real_compile.py): 仅 C 输入且项目模式（`--input_type c` 且 `--search_scope project`）时执行，由 ruyituner.py 调用——读取优化阶段写出的 `Step2_<项目名>_<架构>_PassList.csv` 与 `Step2_<项目名>_<架构>_Result.json`，用找到的最优序列实际编译源码（前端 IR 复用 C→IR 阶段生成的 .ll，管线 `opt 序列 → llc pic` 与评分口径一致，失败回退 clang 直通编译），.o 输出到 `output/<项目名>_<架构>/`，最终输出 clang 基线大小、按优化序列实际编译后总大小与实际代码体积缩减率，并把本阶段关键数据留存到 `output/Step3_<项目名>_<架构>_data.txt`（对应工作流程图 6 部分）。
+3. **实际编译对比阶段** (real_compile.py): 仅 C 输入且项目模式（`--input_type c` 且 `--search_scope project`）时执行，由 ruyituner.py 调用——读取优化阶段写出的 `Step2_<项目名>_<架构>_PassList.csv` 与 `Step2_<项目名>_<架构>_Result.json`（`--reuse_seq` 时读取复用的序列文件；Result.json 缺失或其中优化等级与本次不一致时，按基线清单现场用 `clang -O<level> -c` 重算基线），用找到的最优序列实际编译源码（前端 IR 复用 C→IR 阶段生成的 .ll，管线 `opt 序列 → llc pic` 与评分口径一致，失败回退 clang 直通编译），.o 输出到 `output/<项目名>_<架构>/`，最终输出 clang 基线大小、按优化序列实际编译后总大小与实际代码体积缩减率，并把本阶段关键数据留存到 `output/Step3_<项目名>_<架构>_data.txt`（对应工作流程图 6 部分）。
 
 **版本与架构无关**：RuyiTuner 不绑定特定 LLVM 版本或目标架构,目标架构完全由输入的LLVM目标架构决定，天然支持 x86、RISC-V 等架构。
 
@@ -108,6 +108,17 @@ python3 ruyituner.py \
     --search_scope project \
     --reuse_pairs
 
+# 复用已有 pass 序列直接做实际编译对比（跳过训练与GA优化）：某次 C 输入项目模式运行后，
+# output/下会生成Step2_<项目名>_<架构>_PassList.csv与Step2_<项目名>_<架构>_Result.json；
+# 加--reuse_seq即按项目名与架构自动匹配该序列（依次在--seq_library与output/中查找），
+# 只重做实际编译对比；基线优先复用Result.json，缺失或优化等级不一致时现场用clang重算
+python3 ruyituner.py \
+    --dataset ./datasets/c_files/CSiBE-v2.1.1/bzip2-1.0.2 \
+    --input_type c \
+    --baseline_tools_path /llvm_dir/build/bin \
+    --search_scope project \
+    --reuse_seq
+
 # 输入为C源码：先用clang生成.ll到临时缓存目录，训练+优化结束后自动清理；用 .o 文件的text部分大小作为评分口径（要求工具链同时包含opt与llc）;旧式C代码（K&R/C89，如CSiBE的compiler基准）需用--c_std指定C标准，否则隐式函数声明导致编译失败；依赖自定义编译宏的基准（如flex需-DHAVE_CONFIG_H，否则flexdef.h不包含标准头）可用--c_flags追加参数。
 python3 ruyituner.py \
     --dataset ./datasets/c_files/CSiBE-v2.1.1/flex-2.5.31 \
@@ -138,6 +149,8 @@ python3 ruyituner.py \
 - `--paircsv`: (可选) 优化用的协同对CSV，默认`<output_dir>/Step1_<项目名>_<架构>_EnumeratedPairs.csv`
 - `--reuse_pairs`: (可选) 布尔开关（默认false），传入即复用已有协同对跳过训练、直接进行GA优化；首次运行（不带本开关）训练得到的 Step1 协同对文件可留在 `output/` 不动，也可保存到 `pair_library/` 协同对库长期留存，第二次运行加本开关即可复用；复用文件由优化工具链架构与项目名自动匹配——候选架构依次取优化工具链opt的默认目标架构与数据集.ll内嵌triple的架构，按`Step1_<项目名>_<架构>_EnumeratedPairs.csv`命名在`--pair_library`目录与`output/`中依次查找（`pair_library/` 当前保存 CSiBE v2.1.1 全部 17 个项目 × 3 架构共 51 个协同对，均由 LLVM 22.1.0-rc2 工具链生成）；与`--paircsv`不能同时使用；复用前会检查协同对中的pass是否都存在于当前优化工具链opt的注册表、文件名架构后缀与数据集架构是否一致、以及伴随元数据(.meta.json)中的opt版本，不一致时输出警告（全部pass均不存在时报错退出）；`--input_type c`时C→IR编译仍会执行（GA评分需要.ll与基线清单）
 - `--pair_library`: (可选) 协同对库存放目录，默认`<项目根目录>/pair_library`（仅`--reuse_pairs`时使用）；仓库自带的该目录现含 CSiBE v2.1.1 全部 17 个项目 × 3 架构共 51 个 Step1 协同对（CSV 与 .meta.json 成对，均由 LLVM 22.1.0-rc2 生成，协同对合计 19120 条：x86 6524、riscv 6992、aarch64 5604）
+- `--reuse_seq`: (可选) 布尔开关（默认false），传入即复用已有 Step2 pass 序列跳过训练与GA优化、直接重做实际编译对比（仅`--input_type c` 且 `--search_scope project`，因为只有该流程会写出 Step2 序列）；序列文件由优化工具链架构与项目名自动匹配——按`Step2_<项目名>_<架构>_PassList.csv`命名在`--seq_library`目录与`output/`中依次查找；基线优先复用同名配套的`Step2_<项目名>_<架构>_Result.json`，文件缺失、无法解析或其中`opt_level`与本次`--opt-level`不一致时，按基线清单现场用 `clang -O<level> -c` 重算（与GA评分口径一致）；复用前会检查序列中的pass是否都存在于当前优化工具链opt的注册表、文件名架构后缀与数据集架构是否一致、Result.json中的优化等级/序列内容/文件数与本次是否一致，不一致时输出警告（全部pass均不存在时报错退出）；与`--reuse_pairs`/`--only_train`/`--only_run`不能同时使用；C→IR编译仍会执行（实际编译对比需要.ll与基线清单）
+- `--seq_library`: (可选) 优化序列库存放目录（仅`--reuse_seq`时使用，无默认值，不传时只在`output/`中查找）
 - `--num_workers`: (可选) 训练并行线程数，默认16
 - `--opt-level`: (可选) GA基线评分的优化等级O0/O1/O2/O3/Os/Oz，默认Oz（透传给run.py）
 - `--ir-opt-level`: (可选) C→IR转换时clang的优化等级O0/O1/O2/O3/Os/Oz，缺省与`--opt-level`一致；仅`--input_type c`时生效（GA基线评分与实际编译对比仍使用`--opt-level`）
@@ -389,6 +402,7 @@ python3 scripts/run_csibe.py \
 - `--riscv_sysroot`/`--riscv_sysroot_projects`: (可选) riscv 需要 glibc 头文件的项目追加的 `--sysroot` 路径（默认 `/opt/riscv/sysroot`，置空关闭）及应用该参数的项目列表（逗号分隔，默认 `libmspack`）
 - `--opt-level`/`--ir-opt-level`: (可选) 追加到每条 ruyituner 命令的基线优化等级/C→IR 转换优化等级（缺省不追加）
 - `--reuse_pairs`: (可选) 每条 ruyituner 命令追加 `--reuse_pairs`，复用 `pair_library/`（当前 51 个协同对均由 LLVM 22.1.0-rc2 生成）或 `output/` 中已有的 Step1 协同对跳过训练、直接进行 GA 优化（适合已生成过协同对的后续批量运行）
+- `--reuse_seq`: (可选) 每条 ruyituner 命令追加 `--reuse_seq`（配合 `--seq_library` 可指定序列库目录），复用已有的 Step2 pass 序列跳过训练与 GA 优化、直接重做实际编译对比（适合只是想用新基线/新编译参数重跑已有序列的批量对比）；不能与 `--reuse_pairs` 同时使用
 - `--output`/`--data_output`: (可选) 汇总输出文件/数据表格输出文件（TSV），默认 `output/CSiBE_build_summary.txt` 与 `output/CSiBE_build_data.tsv`
 - `--dry_run`: (可选) 只解析并打印将执行的命令，不实际运行
 
@@ -399,6 +413,7 @@ python3 scripts/run_csibe.py \
 - 数据集中的 .ll 文件需内嵌 `target triple`，且不要带 `optnone` 属性（以 `--opt-level O0` 生成时加 `-Xclang -disable-O0-optnone`，其余优化等级前端不会产生该属性）；否则 opt 会跳过全部 pass，导致单 Pass 不生效、训练找不到协同对；
 - 在x86环境下，训练/优化 RISC-V 数据集时，把 `--dataset` 指向 `datasets/ll_files/riscv`，并搭配面向 RISC-V 的交叉编译工具链（即默认目标为 riscv64 的 LLVM 构建），使 pass 列表与基线评分都按 RISC-V 语义执行。
 - 复用旧协同对（`--reuse_pairs`）时务必使用生成该协同对时的同一优化工具链：不同LLVM版本/构建的opt注册的pass不同，旧协同对中的pass在新opt中可能不存在或行为变化，导致GA结果劣化；工具会打印警告但不会阻止运行（全部pass都不存在时除外）。`pair_library/` 中现有 51 个协同对均由 LLVM 22.1.0-rc2 生成（x86/riscv/aarch64 各用对应架构的 22.1.0-rc2 构建），复用这些协同对时应搭配同版本的三套优化工具链。
+- 复用旧 pass 序列（`--reuse_seq`）同理：应搭配生成该序列时的优化工具链，序列中不再注册的pass会在实际编译时按失败回退直通编译（警告不阻止运行）；若换了基线工具链或编译参数（`--c_std`/`--c_flags`/`--opt-level`）重跑，基线会按新口径现场重算，缩减率与旧运行不具可比性。
 
 ## 参考文献
 

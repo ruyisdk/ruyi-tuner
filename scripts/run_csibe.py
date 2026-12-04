@@ -36,6 +36,9 @@ pass 序列, 汇总基线大小/实际编译后总大小/缩减率并生成 TSV 
   复用已有协同对:     追加 --reuse_pairs (每条 ruyituner 命令自动追加该开关,
                      复用 pair_library/ 或 output/ 中已有的 Step1 协同对跳过训练、
                      直接进行 GA 优化, 需先跑过一次生成协同对)
+  复用已有 pass 序列: 追加 --reuse_seq (每条命令自动追加该开关, 复用
+                     --seq_library/output/ 中已有的 Step2 pass 序列跳过训练与 GA
+                     优化、直接重做实际编译对比, 需先跑过一次生成序列)
 
 本脚本自成一体: 源码包下载/解压、任务运行/汇总与 TSV 数据表格的逻辑都在本文件内
 实现, 只以子进程方式调用 ruyituner.py.
@@ -209,7 +212,7 @@ def extract_stage3(lines):
 
 def build_command(project, arch, paths, dataset_root, riscv_sysroot,
                   sysroot_projects, extra_args, opt_paths=None,
-                  reuse_pairs=False):
+                  reuse_pairs=False, reuse_seq=False, seq_library=None):
     """为一个项目拼出一条 ruyituner 命令 (--search_scope project 模式).
 
     各项目的编译参数 (-D/-U/-I 与 C 标准) 由 ruyituner.py 自动解析项目自带
@@ -218,7 +221,9 @@ def build_command(project, arch, paths, dataset_root, riscv_sysroot,
     opt_paths: {架构: 优化工具链路径}; 指定架构时在命令末尾追加
     --opt_tools_path (基线工具链与优化工具链分开), 未提供时则不追加;
     reuse_pairs: True 时命令追加 --reuse_pairs (复用已有 Step1 协同对
-    跳过训练, 直接进行 GA 优化)."""
+    跳过训练, 直接进行 GA 优化);
+    reuse_seq: True 时命令追加 --reuse_seq (复用已有 Step2 pass 序列跳过训练与
+    GA 优化, 直接进行实际编译对比), seq_library 非 None 时再追加 --seq_library."""
     argv = [sys.executable, '-u', RUYITUNER_PY,
             '--dataset', os.path.join(dataset_root, project),
             '--baseline_tools_path', paths[arch],
@@ -240,6 +245,10 @@ def build_command(project, arch, paths, dataset_root, riscv_sysroot,
             argv += ['--opt_tools_path', opt_paths[arch]]
     if reuse_pairs and not _has_flag(argv, '--reuse_pairs'):
         argv.append('--reuse_pairs')
+    if reuse_seq and not _has_flag(argv, '--reuse_seq'):
+        argv.append('--reuse_seq')
+        if seq_library and not _has_flag(argv, '--seq_library'):
+            argv += ['--seq_library', seq_library]
     return argv
 
 
@@ -443,6 +452,12 @@ def main():
                              'Step1 协同对跳过训练、直接进行 GA 优化 (复用文件由 '
                              'ruyituner 按优化工具链架构与项目名在 pair_library/ '
                              '与 output/ 中自动匹配)')
+    parser.add_argument('--reuse_seq', action='store_true',
+                        help='每条 ruyituner 命令追加 --reuse_seq: 复用已有 '
+                             'Step2 pass 序列跳过训练与 GA 优化、直接重做实际编译对比 '
+                             '(复用文件由 ruyituner 在 --seq_library 与 output/ 中自动匹配)')
+    parser.add_argument('--seq_library', type=str, default=None,
+                        help='优化序列库存放目录 (仅 --reuse_seq 时传给 ruyituner, 缺省只搜 output/)')
     parser.add_argument('--dry_run', action='store_true',
                         help='只解析并打印将执行的命令, 不实际运行')
     parser.add_argument('--output', type=str, default=DEFAULT_OUTPUT,
@@ -508,7 +523,8 @@ def main():
         for arch in archs:
             argv = build_command(project, arch, paths, dataset_root,
                                  args.riscv_sysroot, sysroot_projects, extra_args,
-                                 opt_paths, args.reuse_pairs)
+                                 opt_paths, args.reuse_pairs,
+                                 reuse_seq=args.reuse_seq, seq_library=args.seq_library)
             tasks.append(Task(project, arch, argv))
 
     print(f'[run_csibe] 共 {len(tasks)} 条命令 (项目数: {len(projects)})')
@@ -537,6 +553,9 @@ def main():
         out_fh.write(f'# riscv --sysroot: {args.riscv_sysroot or "(未使用)"} '
                      f'(项目: {", ".join(sorted(sysroot_projects)) or "无"})\n')
         out_fh.write(f'# 协同对: {"复用 (--reuse_pairs)" if args.reuse_pairs else "本次训练生成"}\n')
+        if args.reuse_seq:
+            out_fh.write(f'# pass 序列: 复用 (--reuse_seq, 跳过训练与 GA 优化)'
+                         f'{f", 序列库: {args.seq_library}" if args.seq_library else ""}\n')
         out_fh.write('\n')
         out_fh.flush()
         for task in tasks:

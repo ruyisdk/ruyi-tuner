@@ -65,6 +65,7 @@ CSiBE 等自带 Makefile.in 的 C 项目无需手工维护编译参数: ruyitune
 """
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -437,25 +438,75 @@ def compile_c_dataset_to_ir(src_root, cache_dir, clang, num_workers, c_std=None,
     return ok, 0
 
 
-def build_real_compile_cmd(args, out_dir, cache_dir, total_stages, project_name):
-    """构造实际编译对比脚本 (scripts/real_compile.py) 的命令."""
+def build_real_compile_cmd(args, out_dir, cache_dir, total_stages, project_name,
+                           seq_csv=None):
+    """构造实际编译对比脚本 (scripts/real_compile.py) 的命令.
+
+    seq_csv 非 None 时显式指定待实际编译的 Pass 列表 (--reuse_seq 复用的序列),
+    否刚 real_compile.py 按 <output_dir>/Step2_<项目名>_PassList.csv 自行拼路径."""
     cmd = [sys.executable, REAL_COMPILE_SCRIPT,
            '--project_name', project_name,
            '--output_dir', out_dir,
            '--cache_dir', cache_dir,
            # 实际编译对比 (clang/opt/llc 三段过程) 用优化工具链
            '--opt_tools_path', args.opt_tools_path,
+           # 基线缺失/优化等级不一致时现场重算用基线工具链
+           '--baseline_tools_path', args.baseline_tools_path,
            '--opt_level', args.opt_level,
            # 回退直通编译用 C→IR 转换的优化等级 (缺省与 --opt-level 一致)
            '--ir_opt_level', args.ir_opt_level or args.opt_level,
            '--num_workers', str(args.num_workers),
            '--total_stages', str(total_stages)]
+    if seq_csv is not None:
+        cmd += ['--seq_csv', seq_csv]
     if args.c_std is not None:
         cmd += ['--c_std', args.c_std]
     if args.c_flags is not None:
         # --c_flags 的值常以 - 开头, 用 --c_flags=<值> 形式避免子脚本解析失败
         cmd += [f'--c_flags={args.c_flags}']
     return cmd
+
+
+def _reuse_name_candidates(project_base, dataset_arch, opt_tools_path, name_pattern):
+    '''复用产物自动匹配的候选文件名 (去重保序).
+
+    候选架构依次为: 优化工具链 opt 的默认目标架构 (归一为 x86/riscv/aarch64)、
+    数据集 .ll 内嵌 triple 的架构 (aarch64 等默认目标为空的工具链靠后者兑底);
+    项目名本身已含候选架构名时不重复追加. name_pattern 中的 {name} 替换为
+    "<项目名>" 或 "<项目名>_<架构>".'''
+    archs = []
+    tool_arch = opt_default_arch_name(os.path.join(opt_tools_path, 'opt'))
+    if tool_arch:
+        archs.append(tool_arch)
+    if dataset_arch:
+        archs.append(dataset_arch)
+    names = []
+    for a in dict.fromkeys(archs):  # 去重保序
+        name = project_base if a.lower() in project_base.lower() else f'{project_base}_{a}'
+        pattern_name = name_pattern.format(name=name)
+        if pattern_name not in names:
+            names.append(pattern_name)
+    fallback = name_pattern.format(name=project_base)
+    if not names:
+        names.append(fallback)
+    return names
+
+
+def _find_reuse_file(name_pattern, project_base, dataset_arch, opt_tools_path,
+                     library, out_dir, fail_hint):
+    '''依次在 library/ 与 out_dir/ 中按项目名与架构匹配复用产物.
+
+    library 为 None 表示未指定 (如未传 --seq_library), 此时只搜 out_dir;
+    返回第一个存在的文件; 都找不到时报错退出并列出尝试过的路径.'''
+    candidates = [os.path.join(directory, name)
+                  for directory in (library, out_dir) if directory
+                  for name in _reuse_name_candidates(project_base, dataset_arch,
+                                                     opt_tools_path, name_pattern)]
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    raise SystemExit(f'{fail_hint}, 尝试过的路径均不存在:\n  '
+                     + '\n  '.join(candidates))
 
 
 def find_reuse_paircsv(project_base, dataset_arch, opt_tools_path, pair_library, out_dir):
@@ -466,30 +517,104 @@ def find_reuse_paircsv(project_base, dataset_arch, opt_tools_path, pair_library,
     项目名本身已含候选架构名时不重复追加. 依次在 pair_library/ 与 output/ 两个
     目录中按 Step1_<项目名>_<架构>_EnumeratedPairs.csv 命名查找, 返回第一个存在
     的文件; 都找不到时报错退出并列出尝试过的路径.'''
-    archs = []
-    tool_arch = opt_default_arch_name(os.path.join(opt_tools_path, 'opt'))
-    if tool_arch:
-        archs.append(tool_arch)
-    if dataset_arch:
-        archs.append(dataset_arch)
-    names = []
-    for a in dict.fromkeys(archs):  # 去重保序
-        if a.lower() in project_base.lower():
-            name = f'Step1_{project_base}_EnumeratedPairs.csv'
-        else:
-            name = f'Step1_{project_base}_{a}_EnumeratedPairs.csv'
-        if name not in names:
-            names.append(name)
-    if not names:
-        names.append(f'Step1_{project_base}_EnumeratedPairs.csv')
-    tried = []
-    for directory in (pair_library, out_dir):
-        for name in names:
-            path = os.path.join(directory, name)
-            tried.append(path)
-            if os.path.isfile(path):
-                return path
-    raise SystemExit('--reuse_pairs 自动匹配协同对失败, 尝试过的路径均不存在:\n  ' + '\n  '.join(tried))
+    return _find_reuse_file('Step1_{name}_EnumeratedPairs.csv', project_base,
+                            dataset_arch, opt_tools_path, pair_library, out_dir,
+                            '--reuse_pairs 自动匹配协同对失败')
+
+
+def find_reuse_passlist(project_base, dataset_arch, opt_tools_path, seq_library, out_dir):
+    '''按优化工具链架构与项目名自动匹配 Step2 pass 序列 (PassList.csv).
+
+    匹配规则与 find_reuse_paircsv 相同, 命名换为
+    Step2_<项目名>_<架构>_PassList.csv, 依次在 seq_library/ 与 output/ 中查找.'''
+    return _find_reuse_file('Step2_{name}_PassList.csv', project_base,
+                            dataset_arch, opt_tools_path, seq_library, out_dir,
+                            '--reuse_seq 自动匹配 pass 序列失败')
+
+
+def read_passlist(passlist_path):
+    '''读取 Pass 列表 CSV (每行一个 pass), 返回保持顺序的序列.'''
+    with open(passlist_path, encoding='utf-8', newline='') as fh:
+        rows = [row[0].strip() for row in csv.reader(fh) if row and row[0].strip()]
+    return [p for p in rows if p != 'pass']
+
+
+def seq_result_path(passlist_path):
+    '''由 Pass 列表路径推导配套的 Result.json 路径.'''
+    directory, name = os.path.split(passlist_path)
+    return os.path.join(directory, re.sub(r'_PassList\.csv$', '_Result.json', name))
+
+
+def _pass_base_name(text):
+    '''把 pass 写法归一为可与 opt 注册表比对的基名.
+
+    兼容分类包装 (如 function(instcombine)) 与参数后缀 (如 sroa<modify-cfg>).'''
+    text = str(text).strip()
+    if '(' in text and text.endswith(')'):
+        inner = text[text.find('(') + 1:-1].strip()
+        if inner:
+            text = inner
+    return text.split('<', 1)[0].strip()
+
+
+def check_reused_passlist(passlist_path, result_json_path, opt_tools_path,
+                          dataset_arch=None, opt_level=None, file_count=None):
+    '''复用 pass 序列前的一致性检查 (只提示, 除完全无法匹配外不阻止运行).
+
+    核对序列中的 pass 是否都存在于当前优化工具链 opt 的注册表 (不存在的 pass
+    在实际编译时会按失败回退直通编译); 文件名中的架构后缀与当前数据集架构不
+    一致时提示; 配套 Result.json 缺失时提示基线将现场重算 (由
+    scripts/real_compile.py 处理), 优化等级/序列内容/文件数与本次不一致时提示.'''
+    seq = read_passlist(passlist_path)
+    if not seq:
+        raise SystemExit(f'{passlist_path}: pass 序列为空, 无法进行实际编译对比.')
+    names = {_pass_base_name(p) for p in seq}
+    opt_path = os.path.join(opt_tools_path, 'opt')
+    registered = get_opt_pass_names(opt_path)
+    unknown = sorted(n for n in names if n not in registered)
+    print(f'[ruyituner] pass 序列复用检查: 序列 {len(seq)} 个 pass ({len(names)} 个唯一); '
+          f'当前优化工具链 opt 版本: {get_opt_version(opt_path) or "未知"}')
+    if unknown and len(unknown) == len(names):
+        raise SystemExit(
+            f'{passlist_path} 中的所有 pass 均不存在于当前优化工具链的 opt (--opt_tools_path), '
+            f'pass 序列与工具链不匹配, 终止. 请使用生成该序列时的优化工具链, 或重新搜索序列.')
+    if unknown:
+        shown = ', '.join(unknown[:8]) + ('...' if len(unknown) > 8 else '')
+        print(f'[ruyituner] 警告: {len(unknown)} 个 pass 在当前 opt 中不存在 (序列可能来自其他 LLVM 版本), '
+              f'相关序列在实际编译时会按失败回退直通编译: {shown}')
+    m = re.search(r'_(x86|riscv|aarch64)_PassList\.csv$', os.path.basename(passlist_path))
+    csv_arch = m.group(1) if m else None
+    if dataset_arch and csv_arch and dataset_arch.lower() != csv_arch.lower():
+        print(f'[ruyituner] 警告: pass 序列文件架构后缀为 {csv_arch}, 当前数据集架构为 {dataset_arch}, 不一致时编译结果可能劣化.')
+    if not os.path.isfile(result_json_path):
+        print('[ruyituner] 提示: 没有配套的 Result.json, 基线将在实际编译对比阶段现场重算.')
+        return
+    try:
+        with open(result_json_path, encoding='utf-8') as fh:
+            meta = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print(f'[ruyituner] 警告: 无法读取 {result_json_path}: {exc}; 基线将现场重算.')
+        return
+    meta_level = meta.get('opt_level')
+    if opt_level and meta_level and meta_level != opt_level:
+        print(f'[ruyituner] 提示: Result.json 的优化等级为 {meta_level}, 与本次 --opt-level {opt_level} 不一致, 基线将现场重算.')
+    meta_count = meta.get('file_count')
+    if file_count is not None and meta_count is not None:
+        try:
+            same_count = int(meta_count) == int(file_count)
+        except (TypeError, ValueError):
+            same_count = True
+        if not same_count:
+            print(f'[ruyituner] 警告: 序列生成时有 {meta_count} 个文件, 当前数据集有 {file_count} 个 .ll 文件, 基线/缩减率口径可能不一致.')
+    meta_path = meta.get('path')
+    if isinstance(meta_path, list) and [str(p) for p in meta_path] != seq:
+        print('[ruyituner] 警告: Result.json 记录的序列与 Pass 列表 CSV 内容不一致, 以 CSV 为准.')
+    meta_ver = meta.get('opt_version')
+    cur_ver = get_opt_version(opt_path)
+    if meta_ver and cur_ver and meta_ver != cur_ver:
+        print(f'[ruyituner] 警告: 序列生成时的 opt 版本为 {meta_ver}, 当前优化工具链为 {cur_ver}, 不一致可能导致结果劣化.')
+    elif not meta_ver:
+        print('[ruyituner] 提示: Result.json 未记录 opt 版本, 无法校验序列与当前优化工具链版本是否一致.')
 
 
 def check_reused_paircsv(paircsv, opt_tools_path, dataset_arch=None):
@@ -598,6 +723,10 @@ def main():
                         help='复用已有协同对跳过训练、直接进行 GA 优化: 复用文件由优化工具链架构与项目名自动匹配 (依次在 --pair_library 与 output/ 中查找 Step1_<项目名>_<架构>_EnumeratedPairs.csv); 复用前会检查 pass 注册表/架构/工具链版本一致性')
     parser.add_argument('--pair_library', type=str, default=None,
                         help='协同对库存放目录, 默认 <项目根目录>/pair_library (仅 --reuse_pairs 时使用)')
+    parser.add_argument('--reuse_seq', action='store_true',
+                        help='复用已有 pass 序列跳过训练与 GA 优化、直接进行实际编译对比: 按项目名与架构依次在 --seq_library 与 output/ 中自动匹配 Step2_<项目名>_<架构>_PassList.csv (仅 --input_type c 且 --search_scope project); 无配套 Result.json 或优化等级不一致时现场重算基线')
+    parser.add_argument('--seq_library', type=str, default=None,
+                        help='优化序列库存放目录 (无默认值, 不传时只在 output/ 中查找; 仅 --reuse_seq 时使用)')
     # --c_flags 的值常以 - 开头 (如 -DHAVE_CONFIG_H), argparse 会误当成选项报
     # "expected one argument"; 解析前把 "--c_flags <值>" 合并为 "--c_flags=<值>"
     argv = list(sys.argv[1:])
@@ -641,6 +770,20 @@ def main():
         if args.paircsv:
             parser.error('--reuse_pairs 与 --paircsv 不能同时使用 (复用文件由工具链架构与项目名自动匹配)')
         args.only_run = True
+
+    # --reuse_seq: 复用已有 Step2 pass 序列, 跳过训练与 GA 优化, 只做实际编译对比;
+    # Step2 序列只有 C 输入的项目模式会写出, 因此限定在这两种条件下使用
+    if args.reuse_seq:
+        if args.reuse_pairs:
+            parser.error('--reuse_pairs 与 --reuse_seq 不能同时使用')
+        if args.only_train:
+            parser.error('--reuse_seq (跳过训练与 GA 优化) 与 --only_train 不能同时使用')
+        if args.only_run:
+            parser.error('--reuse_seq 已跳过训练与 GA 优化, 不能与 --only_run 同时使用')
+        if args.input_type != 'c':
+            parser.error('--reuse_seq 仅支持 --input_type c (可复用的 Step2 pass 序列由 C 输入的实际编译对比阶段产生)')
+        if args.search_scope != 'project':
+            parser.error('--reuse_seq 需要 --search_scope project (只有项目模式才会写出 Step2 pass 序列)')
 
     # C 输入 + 项目模式时, GA 优化之后还有实际编译对比阶段
     do_real_compile = (args.input_type == 'c' and args.search_scope == 'project'
@@ -708,9 +851,13 @@ def main():
         args.paircsv = find_reuse_paircsv(project_base, arch, args.opt_tools_path,
                                           args.pair_library or DEFAULT_PAIR_LIBRARY, out_dir)
         print(f'[ruyituner] 复用协同对: {args.paircsv} (跳过训练, 直接进行 GA 优化)')
+    if args.reuse_seq:
+        args.seq_csv = find_reuse_passlist(project_base, arch, args.opt_tools_path,
+                                          args.seq_library, out_dir)
+        print(f'[ruyituner] 复用 pass 序列: {args.seq_csv} (跳过训练与 GA 优化, 直接进行实际编译对比)')
 
     try:
-        if not args.only_run:
+        if not args.only_run and not args.reuse_seq:
             os.makedirs(out_dir, exist_ok=True)
             print('=' * 60)
             print(f'[ruyituner] 阶段 1/{total_stages}: 训练 (数据集: {dataset}, 输出目录: {out_dir})')
@@ -719,6 +866,25 @@ def main():
             if rc != 0:
                 print(f'[ruyituner] 训练失败 (exit={rc}), 终止.')
                 sys.exit(rc)
+
+        if args.reuse_seq:
+            # 复用 pass 序列: 先核对序列与当前工具链的一致性, 再直接进入实际
+            # 编译对比 (不重算 GA, 基线缺失/优化等级不一致时由 real_compile.py 现场重算)
+            ll_files = [os.path.join(root, f)
+                        for root, _dirs, files in os.walk(cache_dir) for f in files
+                        if f.endswith('.ll')]
+            check_reused_passlist(args.seq_csv, seq_result_path(args.seq_csv),
+                                  args.opt_tools_path, dataset_arch=arch,
+                                  opt_level=args.opt_level, file_count=len(ll_files))
+            os.makedirs(out_dir, exist_ok=True)
+            rc = subprocess.run(build_real_compile_cmd(args, out_dir, cache_dir,
+                                                       total_stages, project_name,
+                                                       seq_csv=args.seq_csv)).returncode
+            if rc != 0:
+                print(f'[ruyituner] 实际编译对比失败 (exit={rc}).')
+                sys.exit(rc)
+            print('[ruyituner] 全部完成.')
+            return
 
         if not args.only_train:
             paircsv = args.paircsv or os.path.join(out_dir, f'Step1_{project_name}_EnumeratedPairs.csv')
