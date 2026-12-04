@@ -216,8 +216,8 @@ def build_command(project, arch, paths, dataset_root, riscv_sysroot,
     """为一个项目拼出一条 ruyituner 命令 (--search_scope project 模式).
 
     各项目的编译参数 (-D/-U/-I 与 C 标准) 由 ruyituner.py 自动解析项目自带
-    Makefile.in 获得, 这里只追加架构差异参数 (aarch64 --target 与
-    riscv --sysroot);
+    Makefile.in 获得, 这里只追加架构差异参数 (aarch64 的 --target 用 --c_flags,
+    riscv 的 sysroot 用顶层 --sysroot 参数);
     opt_paths: {架构: 优化工具链路径}; 指定架构时在命令末尾追加
     --opt_tools_path (基线工具链与优化工具链分开), 未提供时则不追加;
     reuse_pairs: True 时命令追加 --reuse_pairs (复用已有 Step1 协同对
@@ -230,13 +230,17 @@ def build_command(project, arch, paths, dataset_root, riscv_sysroot,
             '--input_type', 'c',
             '--search_scope', 'project']
     c_flags = []
+    sysroot = None
     if arch == 'aarch64':
         # 交叉工具链 clang 默认 triple 为 unknown, 必须显式指定目标
         c_flags.append('--target=aarch64-unknown-linux-gnu')
     if arch == 'riscv' and riscv_sysroot and project in sysroot_projects:
-        c_flags.append(f'--sysroot={riscv_sysroot}')
+        # 裸机 newlib 缺 glibc 头文件的项目改用完整 sysroot (顶层 --sysroot)
+        sysroot = riscv_sysroot
     if c_flags:
         argv.append(f'--c_flags={" ".join(c_flags)}')
+    if sysroot:
+        argv += ['--sysroot', sysroot]
     for flag, value in extra_args:
         if not _has_flag(argv, flag):
             argv += [flag, value]

@@ -37,6 +37,7 @@ SCRIPTS = os.path.join(ROOT, 'scripts')
 TRAIN_PY = os.path.join(SCRIPTS, 'train.py')
 RUN_PY = os.path.join(SCRIPTS, 'run.py')
 RUN_CSIBE_PY = os.path.join(SCRIPTS, 'run_csibe.py')
+RUYITUNER = os.path.join(ROOT, 'ruyituner.py')
 
 # ruyituner.py 与 utils.common 都可以直接 import (没有模块级参数解析)
 sys.path.insert(0, ROOT)
@@ -845,6 +846,30 @@ class BuildCommandTest(unittest.TestCase):
         self.assertIn('--c_flags=-DHAVE_CONFIG_H', cmd)
 
 
+class MergeClangFlagsTest(unittest.TestCase):
+    """merge_clang_flags: 自动参数 + --sysroot + 显式 --c_flags 的合并顺序."""
+
+    def test_all_empty_returns_none(self):
+        self.assertIsNone(rt.merge_clang_flags())
+        self.assertIsNone(rt.merge_clang_flags([], None, None))
+
+    def test_auto_flags_only(self):
+        self.assertEqual(rt.merge_clang_flags(['-I/inc', '-DFOO']),
+                         '-I/inc -DFOO')
+
+    def test_sysroot_abspath_and_before_user_flags(self):
+        merged = rt.merge_clang_flags(['-I/inc'], '-DHAVE_CONFIG_H', 'rel/sysroot')
+        parts = merged.split()
+        self.assertEqual(parts[0], '-I/inc')
+        self.assertEqual(parts[1], f'--sysroot={os.path.abspath("rel/sysroot")}')
+        self.assertEqual(parts[2], '-DHAVE_CONFIG_H')
+
+    def test_user_c_flags_keep_last_word(self):
+        merged = rt.merge_clang_flags(None, '--sysroot=/custom', '/opt/x')
+        self.assertEqual(merged.split(),
+                         [f'--sysroot={os.path.abspath("/opt/x")}', '--sysroot=/custom'])
+
+
 class RunCsibeDryRunTest(unittest.TestCase):
     """run_csibe.py --dry_run: --reuse_seq/--seq_library 透传到 ruyituner 命令."""
 
@@ -879,6 +904,18 @@ class RunCsibeDryRunTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
         self.assertIn('--reuse_pairs', proc.stdout)
 
+    def test_riscv_sysroot_uses_top_level_flag(self):
+        os.makedirs(os.path.join(self.dataset, 'libmspack'), exist_ok=True)
+        cmd = [sys.executable, RUN_CSIBE_PY, '--no_download', '--dry_run',
+               '--only_arch', 'riscv', '--projects', 'libmspack',
+               '--dataset_dir', self.dataset, '--riscv_path', self.tools,
+               '--output', os.path.join(self.tmpdir, 'summary.txt'),
+               '--data_output', os.path.join(self.tmpdir, 'data.tsv')]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertIn('--sysroot /opt/riscv/sysroot', proc.stdout)
+        self.assertNotIn('--c_flags=--sysroot', proc.stdout)
+
 
 class RunCliHelpTest(unittest.TestCase):
     """run.py --help: 搜索空间扩展相关参数存在."""
@@ -891,6 +928,12 @@ class RunCliHelpTest(unittest.TestCase):
         self.assertIn('--no_expand_nodes', proc.stdout)
         self.assertIn('--seq_library', proc.stdout)
         self.assertIn('--max-seq-length', proc.stdout)
+
+    def test_ruyituner_help_lists_sysroot(self):
+        proc = subprocess.run([sys.executable, RUYITUNER, '--help'],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn('--sysroot', proc.stdout)
 
 
 if __name__ == '__main__':

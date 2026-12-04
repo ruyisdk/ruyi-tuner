@@ -22,7 +22,8 @@ GA 评分与实际编译对比), 缺省与基线工具链相同.
 
 CSiBE 等自带 Makefile.in 的 C 项目无需手工维护编译参数: ruyituner 自动解析
 其中 CFLAGS 的 -D/-U/-I 并透传给 clang, 未显式提供 --c_std 时自动默认 gnu89;
---c_std/--c_flags 仍可显式提供, 追加/覆盖于自动解析结果.
+--c_std/--c_flags 仍可显式提供, 追加/覆盖于自动解析结果。交叉工具链缺头文件
+时（如 RISC-V 裸机 newlib 缺 dirent/lstat）用 --sysroot 指向完整 sysroot 即可.
 
 用法示例:
   # 完整流程 (训练 + 优化)
@@ -62,6 +63,10 @@ CSiBE 等自带 Makefile.in 的 C 项目无需手工维护编译参数: ruyitune
   # 基线工具链与优化工具链分开: 基线 .o 用默认构建编译, clang/opt/llc 三段过程用统计构建
   python3 ruyituner.py --dataset datasets/c_files --input_type c \
       --baseline_tools_path ../llvm_dir/build/bin --opt_tools_path ../llvm_dir/build-stat/bin
+
+  # 交叉工具链缺头文件时用 --sysroot 指定 sysroot (等价于追加 --sysroot=<路径>)
+  python3 ruyituner.py --dataset datasets/c_files/CSiBE-v2.1.1/libmspack --input_type c \
+      --baseline_tools_path ../llvm_dir/build-riscv/bin --sysroot /opt/riscv/sysroot
 """
 
 import argparse
@@ -205,6 +210,21 @@ def extract_project_flags(project_dir):
                 seen.add(item)
                 flags.append(item)
     return flags
+
+
+def merge_clang_flags(auto_flags=None, c_flags=None, sysroot=None):
+    """合并传给 clang 的编译参数, 返回空格分隔的一串 (全部为空时返回 None).
+
+    顺序为: Makefile.in 自动解析的参数、`--sysroot=<路径>`、用户显式 --c_flags；
+    用户参数放最后, 与 clang “后者覆盖前者” 的语义一致, 显式 --c_flags 中的
+    --sysroot 仍可覆盖本参数. sysroot 统一转为绝对路径: 编译在数据集根目录下
+    执行, 相对路径会以数据集根为基准解析, 与用户当前目录不一致."""
+    parts = [str(f) for f in (auto_flags or []) if f]
+    if sysroot:
+        parts.append(f'--sysroot={os.path.abspath(sysroot)}')
+    if c_flags:
+        parts.append(c_flags)
+    return ' '.join(parts) or None
 
 
 def build_train_cmd(args, dataset, project_name):
@@ -683,6 +703,8 @@ def main():
                         help='传给 clang 的 C 语言标准, 如 gnu89 (可选, 仅 --input_type c 生效; 不提供时数据集含 Makefile.in 自动默认 gnu89, 否则不传 -std)')
     parser.add_argument('--c_flags', type=str, default=None,
                         help='传给 clang 的额外编译参数, 如 -DHAVE_CONFIG_H (可选, 仅 --input_type c 生效; 支持空格分隔多个; 数据集含 Makefile.in 时自动解析其 -D/-U/-I, 显式提供时追加在自动参数之后可覆盖)')
+    parser.add_argument('--sysroot', type=str, default=None,
+                        help='C 编译使用的 sysroot 目录, 等价于在 --c_flags 中追加 --sysroot=<路径> (可选, 仅 --input_type c 生效; 相对路径按当前目录解析后转为绝对路径; 与 --c_flags 同时给出时 --c_flags 里的 --sysroot 优先)')
     parser.add_argument('--baseline_tools_path', type=str, default=None,
                         help='基线工具链路径: 用于基线的直接编译/统计 (obj-size 口径下 clang -O<level> -c 编译源码成 .o, 其余口径用其 opt 计算基线); 缺省同时作为优化工具链')
     parser.add_argument('--llvm_tools_path', type=str, default=None,
@@ -794,6 +816,10 @@ def main():
                        and not args.only_train)
     total_stages = 3 if do_real_compile else 2
 
+    if args.sysroot and args.input_type != 'c':
+        # sysroot 只作用于 clang 编译阶段, IR 输入不经过 clang
+        print('[ruyituner] 提示: --sysroot 仅在 C 输入编译阶段生效, --input_type ll 时忽略.')
+
     cache_dir = None
     if args.input_type == 'c':
         # C→IR 转换是 clang/opt/llc 三段过程的第一段, 用优化工具链的 clang
@@ -804,18 +830,24 @@ def main():
         # CSiBE 等自带 Makefile.in 的数据集: 自动解析编译参数 (-D/-U/-I) 并
         # 透传给 clang, 免去手工维护 --c_flags; 用户显式传 --c_flags 时追加在
         # 自动参数之后 (可覆盖自动抽取的同类参数)
+        auto_flags = []
         if os.path.isdir(args.dataset) and any(
                 name == 'Makefile.in'
                 for _root, _dirs, names in os.walk(args.dataset) for name in names):
             auto_flags = extract_project_flags(args.dataset)
             if auto_flags:
-                extra = ' '.join(auto_flags)
-                args.c_flags = f'{extra} {args.c_flags}' if args.c_flags else extra
-                print(f'[ruyituner] 从 Makefile.in 自动解析编译参数: {extra}')
+                print(f'[ruyituner] 从 Makefile.in 自动解析编译参数: {" ".join(auto_flags)}')
             if args.c_std is None:
                 # 老式 C 项目默认按 gnu89 编译 (与 CSiBE 官方构建的 -ansi 口径一致)
                 args.c_std = 'gnu89'
                 print('[ruyituner] 检测到 Makefile.in, C 标准自动默认为 gnu89 (可用 --c_std 覆盖)')
+        # --sysroot 与自动解析参数一起并入 --c_flags, 随基线清单与实际编译对比
+        # 阶段一并生效 (两处都用同一串 clang 参数)
+        if args.sysroot and not os.path.isdir(args.sysroot):
+            print(f'[ruyituner] 警告: --sysroot 目录不存在: {args.sysroot}')
+        args.c_flags = merge_clang_flags(auto_flags, args.c_flags, args.sysroot)
+        if args.sysroot:
+            print(f'[ruyituner] 使用 sysroot: {os.path.abspath(args.sysroot)}')
         # C→IR 转换的优化等级: --ir-opt-level 缺省时与基线优化等级 --opt-level 一致
         ir_opt_level = args.ir_opt_level or args.opt_level
         std_info = f', C 标准: {args.c_std}' if args.c_std else ''
