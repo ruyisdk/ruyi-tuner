@@ -100,11 +100,28 @@ INTERNALIZE_PATTERN = re.compile(r'^internalize$')
 # 在初始 pass 列表生成阶段直接剔除, 不参与后续协同对查找与 GA 搜索
 KNOWN_MISCOMPILE_PATTERN = re.compile(r'^structurizecfg$')
 
-# CFG 结构化/规范化类 pass: unify-loop-exits 要求 CFG 中所有终结指令都是直接
-# 分支 br, 遇到 switch/indirectbr 会 assert (Release 构建下实测 SIGSEGV); 它只做
-# 循环出口统一, 不是代码体积优化 pass (bzip2/bzlib 上单独使用 .text 反而约
-# +1.6%~1.9%), 因此单独归为一类在初始 pass 列表生成时剔除
-CFG_STRUCTURING_PATTERN = re.compile(r'^unify-loop-exits$')
+# CFG 结构化/规范化类 pass: unify-loop-exits 与 fix-irreducible 都要求 CFG 中
+# 所有终结指令都是直接分支 br, 遇到 switch/indirectbr 会 assert (Release 构建下
+# 实测 SIGSEGV); 它们只做 CFG 规范化, 不是代码体积优化 pass (bzip2/bzlib 上
+# unify-loop-exits 单独使用 .text 反而约 +1.6%~1.9%), 因此归为一类在初始 pass
+# 列表生成时剔除. fix-irreducible 的实测: CSiBE bzip2-1.0.2 的 decompress.ll
+# (含 switch) 上单独运行即 SIGSEGV (x86 与 riscv 工具链均为 rc=139), 其余文件
+# 正常; 它在定长合成 TEST_IR 上能通过运行时验证, 因此必须在生成阶段显式剔除,
+# 否则会进协同对与 GA 搜索图, 只能靠搜索中途的元凶剔除兑底
+CFG_STRUCTURING_PATTERN = re.compile(r'^(?:unify-loop-exits|fix-irreducible)$')
+
+# GPU/加速器专用 pass: 本工具链只做 CPU 代码体积优化, 这些 pass 对 CPU IR 要么
+# 无意义, 要么有害. 实测 (opt 22.1.0-rc2, 函数/模块级 TEST_IR):
+#   module(hipstdpar-select-accelerator-code) 只留下 1 行 (非加速器代码整段移除),
+#   等于直接制造“代码没了所以体积小了”的退化解;
+#   module(hipstdpar-interpose-alloc) 与 module(hipstdpar-math-fixup) 会改写分配
+#   与数学库调用 (HIP stdpar 的 offload 语义, CPU 上不需要);
+#   function(kernel-info) 只给函数打 GPU kernel 元数据.
+# 名字前缀一并兜住 AMDGPU/AMDGPU-utils/NVPTX 的 pass (amdgpu-*/amdgcn-*/si-*/
+# nvptx-*/nvvm-*/gpu-*): 当前 x86/riscv/aarch64 工具链只构建各自的后端、不会注册
+# 这些 pass, 但换用带 GPU 后端的工具链时会从注册表里冒出来
+GPU_PATTERN = re.compile(
+    r'^(?:hipstdpar|kernel-info|amdgpu|amdgcn|si-|nvptx|nvvm-|gpu-)')
 
 
 def get_opt_version(opt_path):
@@ -213,6 +230,7 @@ def generate_passlist(args, write_default=True):
 
     exclude_patterns = [('观察/调试类', OBSERVER_PATTERN), ('内部化类', INTERNALIZE_PATTERN),
                         ('CFG 结构化/规范化类', CFG_STRUCTURING_PATTERN),
+                        ('GPU/加速器专用类', GPU_PATTERN),
                         ('已知误编译类', KNOWN_MISCOMPILE_PATTERN)]
     if not args.keep_instrumentation:
         exclude_patterns.append(('插桩类', INSTRUMENTATION_PATTERN))

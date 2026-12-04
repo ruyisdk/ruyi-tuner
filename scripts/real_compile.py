@@ -29,7 +29,8 @@ project_root = os.path.dirname(os.path.dirname(current_file_path))
 sys.path.insert(0, os.path.dirname(current_file_path))
 sys.path.append(project_root)
 
-from utils.common import find_clang, fix_loop_nesting, get_object_file_text_size, _tool_timeout
+from utils.common import (find_clang, fix_loop_nesting, relax_instcombine_fixpoint,
+                          get_object_file_text_size, _tool_timeout)
 
 
 def real_compile_with_seq(src_root, ll_items, obj_dir, clang, opt_tools_path,
@@ -45,8 +46,10 @@ def real_compile_with_seq(src_root, ll_items, obj_dir, clang, opt_tools_path,
     bin_dir = opt_tools_path or ''
     opt_path = os.path.join(bin_dir, 'opt') if bin_dir else 'opt'
     llc_path = os.path.join(bin_dir, 'llc') if bin_dir else 'llc'
-    # loop(...) 元素按评分口径嵌套进最近的 function(...) 后才能交给 opt
-    seq_fixed = fix_loop_nesting(','.join(seq))
+    # 与评分口径保持一致: instcombine 放宽为不校验收敛 (见
+    # common.relax_instcombine_fixpoint), loop(...) 元素嵌套进最近的
+    # function(...) 后才能交给 opt
+    seq_fixed = fix_loop_nesting(relax_instcombine_fixpoint(','.join(seq)))
     tmpdir = tempfile.mkdtemp(prefix='ruyituner_realcc_')
 
     def _work(item):

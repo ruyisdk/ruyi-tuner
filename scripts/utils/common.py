@@ -457,6 +457,35 @@ def fix_loop_nesting(pipeline: str) -> str:
     return ','.join(fixed_passes)
 
 
+def relax_instcombine_fixpoint(pipeline: str) -> str:
+    '''把管线里显式的 instcombine 换成不校验收敛的形式.
+
+    LLVM 的 instcombine 的收敛自检 (InstructionCombining.cpp) 会在"最后一轮之后仍
+    有改动"时直接 report_fatal_error, 整个 opt 退出:
+    `Instruction Combining on <函数> did not reach a fixpoint after 1 iterations`;
+    触发它的 IR 本身合法 (verify 通过), 官方 opt 跑同一条管线同样会挂, 属于 LLVM 自身
+    健壮性问题而非误编译. 实测 (本仓库 x86 数据集):
+    `-passes='module(iroutliner),function(instcombine)'` 在 1_29.ll 上即命中; 不
+    处理时整条候选会被当成 opt 失败——训练阶段记为组合级失败、GA 阶段回退原始 IR
+    计数 (视为无收益), 合法候选被白丢.
+
+    LLVM 自己给的抑制方式是 `instcombine<no-verify-fixpoint>` (或给函数加
+    `instcombine-no-verify-fixpoint` 属性). 这里在构造管线时统一改写, 只影响收敛
+    自检, 输出 IR 依旧合法; `RUYITUNER_RELAX_INSTCOMBINE=0` 可关闭.
+
+    只处理未带参数的 `function(instcombine)` / `instcombine` 两种写法;
+    `default<Ox>` 内部的 instcombine 无法在管线字符串层面改写, 保持原样.'''
+    if os.environ.get('RUYITUNER_RELAX_INSTCOMBINE') == '0':
+        return pipeline
+    relaxed = []
+    for part in pipeline.split(','):
+        if part.strip() in ('function(instcombine)', 'instcombine'):
+            relaxed.append('function(instcombine<no-verify-fixpoint>)')
+        else:
+            relaxed.append(part)
+    return ','.join(relaxed)
+
+
 # 并行任务输出锁: print 会把多个参数分多次写入, 多线程下不同文件的输出会互相
 # 穿插 (如 "Processing:Processing: a.ll"); 统一在锁内把整行拼好一次写出
 _LOG_LOCK = threading.Lock()
@@ -564,7 +593,9 @@ def get_instrcount(ir_code, opt_flags, tools_path, count_mode='auto', timed_out=
         return get_inst_count(ir_code, tools_path, count_mode=count_mode)
     else:
         # 统计自定义pass序列（pipeline）优化后的指令数
-        pipeline = fix_loop_nesting(pipeline)
+        # 先把 instcombine 放宽为不校验收敛 (见 relax_instcombine_fixpoint),
+        # 再把 loop pass 嵌套进最近的 function pass (loop pass 不能单独运行)
+        pipeline = fix_loop_nesting(relax_instcombine_fixpoint(pipeline))
         cmd_opt = f'{opt_path} -S "-passes={pipeline}"'
         try:
             result = subprocess.run(cmd_opt, shell=True, input=input_code_io.getvalue(), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=_tool_timeout())
