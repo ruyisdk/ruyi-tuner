@@ -32,7 +32,9 @@ sys.path.append(project_root)
 
 from utils.common import (find_clang, fix_loop_nesting, relax_instcombine_fixpoint,
                           get_object_file_text_size, get_c_object_size,
-                          get_instrcount, _tool_timeout, NON_GLOBAL_NAME_SIZE_FLAG)
+                          get_instrcount, _tool_timeout, NON_GLOBAL_NAME_SIZE_FLAG,
+                          _with_memory_limit, _report_tool_failure,
+                          _report_opt_failure)
 
 
 def real_compile_with_seq(src_root, ll_items, obj_dir, clang, opt_tools_path,
@@ -61,37 +63,48 @@ def real_compile_with_seq(src_root, ll_items, obj_dir, clang, opt_tools_path,
         work = tempfile.mkdtemp(dir=tmpdir)
         try:
             opt_ll = os.path.join(work, 'opt.ll')
-            proc = subprocess.run([opt_path, '-S', f'-passes={seq_fixed}',
-                                   NON_GLOBAL_NAME_SIZE_FLAG, ll_path, '-o', opt_ll],
-                                  capture_output=True, text=True,
-                                  timeout=_tool_timeout())
+            opt_cmd, opt_shell = _with_memory_limit(
+                [opt_path, '-S', f'-passes={seq_fixed}',
+                 NON_GLOBAL_NAME_SIZE_FLAG, ll_path, '-o', opt_ll], False)
+            proc = subprocess.run(opt_cmd, capture_output=True, text=True,
+                                  shell=opt_shell, timeout=_tool_timeout())
+            if proc.returncode != 0:
+                _report_tool_failure('real-compile opt', proc.returncode, proc.stderr)
             if proc.returncode == 0:
-                proc = subprocess.run([llc_path, '-relocation-model=pic',
-                                       NON_GLOBAL_NAME_SIZE_FLAG,
-                                       '-filetype=obj', opt_ll, '-o', dst],
-                                      capture_output=True, text=True,
-                                      timeout=_tool_timeout())
+                llc_cmd, llc_shell = _with_memory_limit(
+                    [llc_path, '-relocation-model=pic',
+                     NON_GLOBAL_NAME_SIZE_FLAG,
+                     '-filetype=obj', opt_ll, '-o', dst], False)
+                proc = subprocess.run(llc_cmd, capture_output=True, text=True,
+                                      shell=llc_shell, timeout=_tool_timeout())
+                if proc.returncode != 0:
+                    _report_tool_failure('real-compile llc', proc.returncode,
+                                         proc.stderr)
                 if proc.returncode == 0:
                     size = get_object_file_text_size(dst, opt_tools_path)
                     if size is not None:
                         return rel, size, ''
         except subprocess.TimeoutExpired:
             pass
-        # 序列管线失败(含超时): 回退 clang 直通编译 (用 C→IR 转换的优化等级, 保证构建产物完整)
+        # 序列管线失败(含超时/被内存上限终止): 回退 clang 直通编译 (用 C→IR 转换的优化等级, 保证构建产物完整)
         fb = [clang, f'-{ir_opt_level}', '-c']
         if c_flags:
             fb += shlex.split(c_flags)
         if c_std is not None:
             fb.append(f'-std={c_std}')
         fb += [src, '-o', dst]
+        fb, fb_shell = _with_memory_limit(fb, False)
         # 在数据集根目录下执行, 使 c_flags 中的相对路径以数据集根目录为基准解析
         try:
             try:
                 proc = subprocess.run(fb, capture_output=True, text=True, cwd=src_root,
-                                      timeout=_tool_timeout())
+                                      shell=fb_shell, timeout=_tool_timeout())
             except subprocess.TimeoutExpired:
+                _report_opt_failure('real-compile clang(timeout)', '')
                 return rel, None, '回退直通编译超时'
             if proc.returncode != 0:
+                _report_tool_failure('real-compile clang', proc.returncode,
+                                     proc.stderr)
                 lines = [line for line in proc.stderr.splitlines() if line.strip()]
                 return rel, None, lines[-1] if lines else f'exit={proc.returncode}'
             size = get_object_file_text_size(dst, opt_tools_path)

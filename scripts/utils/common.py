@@ -25,6 +25,48 @@ _INST_INDENT = 2
 # 保证评分与实际编译对同一份 IR 的解析结果一致.
 NON_GLOBAL_NAME_SIZE_FLAG = '-non-global-value-max-name-size=10000000'
 
+
+# 单次工具子进程的地址空间上限 (RLIMIT_AS, 单位 MB): 个别 pass 组合会让 opt
+# 内存指数级膨胀 (实测 20+ 个 pass 的候选序列把 opt 吃到几十 GB), 不设限时会
+# 把整机内存打满并触发内核 OOM killer, 连带杀掉其它并行进程, 最后只剩一句难以
+# 定位的"计数不可用". 设上限后这类进程自己 abort, 按普通执行失败处理即可.
+# 0 表示不限制, 环境变量 RUYITUNER_TOOL_MEMORY_MB 可覆盖
+_DEFAULT_TOOL_MEMORY_MB = 6144
+
+
+def _tool_memory_limit():
+    '''单次工具子进程的地址空间上限(字节); 0 表示不限制.'''
+    try:
+        mb = int(os.environ.get('RUYITUNER_TOOL_MEMORY_MB',
+                                _DEFAULT_TOOL_MEMORY_MB))
+    except ValueError:
+        mb = _DEFAULT_TOOL_MEMORY_MB
+    return max(0, mb) * 1024 * 1024
+
+
+# prlimit (util-linux) 用来给子进程设 RLIMIT_AS; 比 preexec_fn 安全 (多线程程序
+# fork 后执行 Python 代码有死锁风险), 不可用时退化为不设限
+_PRLIMIT = shutil.which('prlimit')
+
+
+def _with_memory_limit(cmd, shell):
+    '''把命令包成带 RLIMIT_AS 上限的形式, 返回 (新命令, 是否用 shell).
+
+    shell=True 的字符串命令改由 /bin/bash -c 执行, 避免再拼一层引号; 拿不到
+    prlimit 或未设上限时原样返回.'''
+    limit = _tool_memory_limit()
+    if not limit or not _PRLIMIT:
+        return cmd, shell
+    if shell:
+        return ([_PRLIMIT, f'--as={limit}', '--', '/bin/bash', '-c', str(cmd)],
+                False)
+    # 目标可执行文件不存在时不套 prlimit, 让 subprocess 自己抛 FileNotFoundError,
+    # 保持"工具缺失"与"资源问题"的区分 (prlimit 会把它变成自己的非零退出)
+    target = cmd[0] if cmd else ''
+    if not (os.path.isfile(target) or shutil.which(target)):
+        return cmd, shell
+    return [_PRLIMIT, f'--as={limit}', '--'] + list(cmd), False
+
 # 预编译匹配`opt -passes=instcount -stats` 输出中的总指令数条目（例如:
 #   6 instcount - Number of instructions (of all types)）的正则表达式
 _STATS_TOTAL_INSTS_RE = re.compile(
@@ -53,10 +95,13 @@ def _opt_supports_stats(opt_path):
 
 def _count_via_opt_stats(ir_code, opt_path):
     '''用 `opt -passes=instcount -stats` 统计指令数; 失败(退出码非 0 或输出无统计行)返回 None.'''
-    r = subprocess.run([opt_path, '-passes=instcount', '-stats', '-disable-output',
-                        NON_GLOBAL_NAME_SIZE_FLAG, '-'],
-                       input=ir_code, capture_output=True, text=True)
+    cmd, shell = _with_memory_limit(
+        [opt_path, '-passes=instcount', '-stats', '-disable-output',
+         NON_GLOBAL_NAME_SIZE_FLAG, '-'], False)
+    r = subprocess.run(cmd, input=ir_code, capture_output=True, text=True,
+                       shell=shell)
     if r.returncode != 0:
+        _report_tool_failure('opt -passes=instcount', r.returncode, r.stderr)
         return None
     m = _STATS_TOTAL_INSTS_RE.search(r.stdout + r.stderr)
     return int(m.group(1)) if m else None
@@ -77,14 +122,15 @@ def _parse_obj_text_size(obj_path, llvm_size_path):
     '''用 llvm-size 解析 .o 的 .text 段大小(字节); 空文件返回 0, 失败返回 None.'''
     if not os.path.isfile(obj_path) or os.path.getsize(obj_path) == 0:
         return 0
+    cmd, shell = _with_memory_limit([llvm_size_path, obj_path], False)
     try:
-        r = subprocess.run([llvm_size_path, obj_path],
-                           capture_output=True, text=True, timeout=_tool_timeout())
+        r = subprocess.run(cmd, capture_output=True, text=True, shell=shell,
+                           timeout=_tool_timeout())
     except subprocess.TimeoutExpired:
         _report_opt_failure('llvm-size(timeout)', '')
         return None
     if r.returncode != 0:
-        _report_opt_failure('llvm-size', r.stderr)
+        _report_tool_failure('llvm-size', r.returncode, r.stderr)
         return None
     # llvm-size (Berkeley 格式) 数据行: text data bss dec hex filename
     m = re.search(r'^\s*(\d+)\s+\d+\s+\d+', r.stdout, re.MULTILINE)
@@ -110,12 +156,13 @@ def get_object_size(ir_code, tools_path=None):
     tmpdir = tempfile.mkdtemp(prefix='ruyituner_')
     obj_path = os.path.join(tmpdir, 'output.o')
     try:
-        r = subprocess.run([llc_path, '-relocation-model=pic', '-filetype=obj',
-                            NON_GLOBAL_NAME_SIZE_FLAG, '-o', obj_path, '-'],
-                           input=ir_code, capture_output=True, text=True,
-                           timeout=_tool_timeout())
+        cmd, shell = _with_memory_limit(
+            [llc_path, '-relocation-model=pic', '-filetype=obj',
+             NON_GLOBAL_NAME_SIZE_FLAG, '-o', obj_path, '-'], False)
+        r = subprocess.run(cmd, input=ir_code, capture_output=True, text=True,
+                           shell=shell, timeout=_tool_timeout())
         if r.returncode != 0:
-            _report_opt_failure('llc:filetype=obj', r.stderr)
+            _report_tool_failure('llc:filetype=obj', r.returncode, r.stderr)
             return None
         return _parse_obj_text_size(obj_path, llvm_size_path)
     except subprocess.TimeoutExpired:
@@ -152,14 +199,15 @@ def get_c_object_size(src_path, tools_path=None, opt_level='Oz',
         if c_std is not None:
             cmd.append(f'-std={c_std}')
         cmd += [src_path, '-o', obj_path]
+        cmd, shell = _with_memory_limit(cmd, False)
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd,
-                               timeout=_tool_timeout())
+                               shell=shell, timeout=_tool_timeout())
         except subprocess.TimeoutExpired:
             _report_opt_failure(f'clang -{opt_level} -c(timeout)', '')
             return None
         if r.returncode != 0:
-            _report_opt_failure(f'clang -{opt_level} -c', r.stderr)
+            _report_tool_failure(f'clang -{opt_level} -c', r.returncode, r.stderr)
             return None
         return _parse_obj_text_size(obj_path, llvm_size_path)
     except FileNotFoundError:
@@ -566,6 +614,41 @@ def _report_opt_failure(pipeline, stderr_text):
         print(f'[opt failed] passes="{pipeline}": {key_line}', file=sys.stderr, flush=True)
 
 
+# 非普通报错 (被信号杀死 / 启动失败) 的提示去重: 同一类问题最多打印若干条
+_ABORT_WARN_SEEN = set()
+_ABORT_WARN_MAX = 20
+
+
+def _report_tool_abort(label, detail):
+    '''工具被信号杀死 / 内存超限 / 无法启动时始终打印一行提示.
+
+    与"某些 pass 组合让 opt 报错"不同, 这类失败多半是内存耗尽或进程被系统杀掉,
+    而进程被 SIGKILL 时 stderr 为空, 一旦静默就只剩一句难以定位的"计数不可用",
+    因此本提示不受 RUYITUNER_SHOW_OPT_FAILURES 控制, 相同提示最多打印
+    _ABORT_WARN_MAX 条.'''
+    key = (label, (detail or '')[:120])
+    with _LOG_LOCK:
+        if key in _ABORT_WARN_SEEN or len(_ABORT_WARN_SEEN) >= _ABORT_WARN_MAX:
+            return
+        _ABORT_WARN_SEEN.add(key)
+        sys.stderr.write(f'[tool error] {label}: {(detail or "无输出")[:200]}\n')
+        sys.stderr.flush()
+
+
+def _report_tool_failure(label, returncode, stderr_text):
+    '''按失败类型输出提示: 被信号杀死(负退出码, 如内存超限 abort / OOM killer)
+    走 _report_tool_abort 始终打印, 普通非零退出仍交给 _report_opt_failure.'''
+    if isinstance(returncode, int) and returncode < 0:
+        detail = f'rc={returncode}'
+        msg = (stderr_text or '').strip()
+        if msg:
+            detail += f': {msg.splitlines()[-1][:160]}'
+        _report_tool_abort(label, detail)
+        return
+    _report_opt_failure(label, stderr_text)
+
+
+
 # 工具子进程超时(秒): 防止个别 pass/序列挂起时批量任务永久阻塞.
 # 单次 opt+llc+llvm-size 实测约 1s, 默认 180s 富余足够, 环境变量可覆盖
 _DEFAULT_TOOL_TIMEOUT = 180.0
@@ -623,7 +706,8 @@ def get_instrcount(ir_code, opt_flags, tools_path, count_mode='auto', timed_out=
             # 优化等级作为 opt 顶层参数; 目标架构由 IR 内嵌的 target triple 决定
             flag = f"-{pipeline[len('default<'):-1]}" if pipeline.startswith('default<') else pipeline
             cmd_opt = [opt_path] + [flag] + [NON_GLOBAL_NAME_SIZE_FLAG] + ["-S"]
-            result = subprocess.run(cmd_opt, input=input_code_io.getvalue(), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=_tool_timeout())
+            cmd_opt, use_shell = _with_memory_limit(cmd_opt, False)
+            result = subprocess.run(cmd_opt, input=input_code_io.getvalue(), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=use_shell, check=True, timeout=_tool_timeout())
             after_ll_code = result.stdout
             return _count_after_opt(after_ll_code, ir_code, tools_path, count_mode, ok_out)
         except subprocess.TimeoutExpired:
@@ -634,7 +718,7 @@ def get_instrcount(ir_code, opt_flags, tools_path, count_mode='auto', timed_out=
                 ok_out[0] = False
             return get_inst_count(ir_code, tools_path, count_mode=count_mode)
         except subprocess.CalledProcessError as e:
-            _report_opt_failure(pipeline, e.stderr)
+            _report_tool_failure(pipeline, e.returncode, e.stderr)
             if ok_out is not None:
                 ok_out[0] = False
             return get_inst_count(ir_code, tools_path, count_mode=count_mode)
@@ -647,8 +731,9 @@ def get_instrcount(ir_code, opt_flags, tools_path, count_mode='auto', timed_out=
         # 再把 loop pass 嵌套进最近的 function pass (loop pass 不能单独运行)
         pipeline = fix_loop_nesting(relax_instcombine_fixpoint(pipeline))
         cmd_opt = f'{opt_path} -S "-passes={pipeline}" {NON_GLOBAL_NAME_SIZE_FLAG}'
+        cmd_opt, use_shell = _with_memory_limit(cmd_opt, True)
         try:
-            result = subprocess.run(cmd_opt, shell=True, input=input_code_io.getvalue(), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=_tool_timeout())
+            result = subprocess.run(cmd_opt, shell=use_shell, input=input_code_io.getvalue(), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=_tool_timeout())
             after_ll_code = result.stdout
             return _count_after_opt(after_ll_code, ir_code, tools_path, count_mode, ok_out)
         except subprocess.TimeoutExpired:
@@ -659,7 +744,7 @@ def get_instrcount(ir_code, opt_flags, tools_path, count_mode='auto', timed_out=
                 ok_out[0] = False
             return get_inst_count(ir_code, tools_path, count_mode=count_mode)
         except subprocess.CalledProcessError as e:
-            _report_opt_failure(pipeline, e.stderr)
+            _report_tool_failure(pipeline, e.returncode, e.stderr)
             if ok_out is not None:
                 ok_out[0] = False
             return get_inst_count(ir_code, tools_path, count_mode=count_mode)

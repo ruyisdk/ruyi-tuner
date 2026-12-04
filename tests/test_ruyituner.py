@@ -562,12 +562,104 @@ class NonGlobalNameSizeFlagTest(unittest.TestCase):
         calls = self._capture(
             lambda: common.get_instrcount(_GOOD_IR, ['function(instcombine)'],
                                           '/tools', count_mode='text'))
-        self.assertIn(common.NON_GLOBAL_NAME_SIZE_FLAG, calls[0])
+        # 自定义序列管线是 shell 字符串命令, 可能被 prlimit 包成参数列表
+        cmd = calls[0] if isinstance(calls[0], str) else ' '.join(calls[0])
+        self.assertIn(common.NON_GLOBAL_NAME_SIZE_FLAG, cmd)
 
     def test_opt_stats_uses_flag(self):
         calls = self._capture(
             lambda: common._count_via_opt_stats(_GOOD_IR, '/tools/opt'))
         self.assertIn(common.NON_GLOBAL_NAME_SIZE_FLAG, calls[0])
+
+
+class ToolMemoryLimitTest(unittest.TestCase):
+    """_tool_memory_limit / _with_memory_limit: 给工具子进程加 RLIMIT_AS 上限."""
+
+    def test_default_and_env_override(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('RUYITUNER_TOOL_MEMORY_MB', None)
+            self.assertEqual(common._tool_memory_limit(), 6144 * 1024 * 1024)
+        with mock.patch.dict(os.environ, {'RUYITUNER_TOOL_MEMORY_MB': '512'}):
+            self.assertEqual(common._tool_memory_limit(), 512 * 1024 * 1024)
+        with mock.patch.dict(os.environ, {'RUYITUNER_TOOL_MEMORY_MB': '0'}):
+            self.assertEqual(common._tool_memory_limit(), 0)
+        with mock.patch.dict(os.environ, {'RUYITUNER_TOOL_MEMORY_MB': 'bogus'}):
+            self.assertEqual(common._tool_memory_limit(), 6144 * 1024 * 1024)
+
+    def test_wraps_list_command(self):
+        with mock.patch.object(common, '_PRLIMIT', '/usr/bin/prlimit'), \
+                mock.patch.dict(os.environ, {'RUYITUNER_TOOL_MEMORY_MB': '256'}):
+            cmd, shell = common._with_memory_limit([sys.executable, '-c', 'pass'], False)
+        self.assertFalse(shell)
+        self.assertEqual(cmd[0], '/usr/bin/prlimit')
+        self.assertIn('--as=268435456', cmd)
+        self.assertIn(sys.executable, cmd)
+
+    def test_wraps_shell_string_as_bash(self):
+        with mock.patch.object(common, '_PRLIMIT', '/usr/bin/prlimit'), \
+                mock.patch.dict(os.environ, {'RUYITUNER_TOOL_MEMORY_MB': '256'}):
+            cmd, shell = common._with_memory_limit('opt -S x', True)
+        self.assertFalse(shell)
+        self.assertEqual(cmd[:5], ['/usr/bin/prlimit', '--as=268435456', '--',
+                                   '/bin/bash', '-c'])
+        self.assertEqual(cmd[5], 'opt -S x')
+
+    def test_missing_tool_keeps_filenotfound_semantics(self):
+        with mock.patch.object(common, '_PRLIMIT', '/usr/bin/prlimit'), \
+                mock.patch.dict(os.environ, {'RUYITUNER_TOOL_MEMORY_MB': '256'}):
+            cmd, shell = common._with_memory_limit(['/no/such/tool', 'x'], False)
+        self.assertEqual(cmd, ['/no/such/tool', 'x'])
+        self.assertFalse(shell)
+
+    def test_no_limit_or_no_prlimit_returns_unchanged(self):
+        with mock.patch.object(common, '_PRLIMIT', '/usr/bin/prlimit'), \
+                mock.patch.dict(os.environ, {'RUYITUNER_TOOL_MEMORY_MB': '0'}):
+            self.assertEqual(common._with_memory_limit(['a', 'b'], False),
+                             (['a', 'b'], False))
+        with mock.patch.object(common, '_PRLIMIT', None), \
+                mock.patch.dict(os.environ, {'RUYITUNER_TOOL_MEMORY_MB': '256'}):
+            self.assertEqual(common._with_memory_limit(['a', 'b'], False),
+                             (['a', 'b'], False))
+
+
+class ToolAbortReportTest(unittest.TestCase):
+    """_report_tool_failure: 被信号杀死时始终打印且去重, 普通失败默认静默."""
+
+    def setUp(self):
+        common._ABORT_WARN_SEEN.clear()
+
+    def tearDown(self):
+        common._ABORT_WARN_SEEN.clear()
+
+    def test_killed_process_is_reported(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            common._report_tool_failure('llc:filetype=obj', -9, '')
+            common._report_tool_failure('llc:filetype=obj', -9, '')  # 去重
+        lines = [ln for ln in err.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertIn('llc:filetype=obj', lines[0])
+        self.assertIn('rc=-9', lines[0])
+
+    def test_negative_rc_with_stderr_shows_tail(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            common._report_tool_failure('opt', -6, 'libc++abi: terminating\n')
+        self.assertIn('libc++abi', err.getvalue())
+
+    def test_plain_failure_is_silent_by_default(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            common._report_tool_failure('opt', 1, 'some error')
+        self.assertEqual(err.getvalue(), '')
+
+    def test_dedup_cap(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for i in range(common._ABORT_WARN_MAX + 5):
+                common._report_tool_failure(f'opt{i}', -9, '')
+        self.assertEqual(len(err.getvalue().strip().splitlines()),
+                         common._ABORT_WARN_MAX)
 
 
 class DatasetNameTest(unittest.TestCase):
