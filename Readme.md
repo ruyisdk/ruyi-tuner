@@ -349,6 +349,8 @@ train.py、run.py 与 ruyituner.py 均支持 `--count_mode` 参数（可选，�
 
 四种口径下训练与评分逻辑不变（协同对发现与 GA 评分公式相同），只是"指令数"的度量来源不同；`obj-size` 模式要求优化工具链（`--opt_tools_path`）下存在 opt、llc 与 llvm-size（构建时执行 `ninja llc llvm-size`），C 输入时基线工具链（`--baseline_tools_path`）下还需 clang（直接编译源码统计基线；两工具链缺省相同）。工具链缺失时直接报错；个别 IR 无法被 llc 汇编时（如 RISC-V 上的 pseudo-probe），按 opt 崩溃的同一策略回退统计原始 IR（该序列视为无收益）。
 
+所有 opt/llc 调用统一附加 `-non-global-value-max-name-size=10000000`：LLVM 默认把非全局值（局部变量、基本块等）的名字截断到 1024 字节再唯一化，名字共享长前缀时（如 brfusion/cfmelder 派生的 `x.y.z` 形式名字）截断后会撞成同名，opt 直接报 `multiple definition of local value named '...'` 退出，整条候选被当成 opt 失败而白丢；放宽上限后这类 IR 可正常解析，评分与实际编译对比阶段（`real_compile.py`）口径一致。
+
 ### 6. 输入支持：LLVM IR 与 C 源码
 
 RuyiTuner 通过 `--input_type` 参数支持两类输入（参数详见第 1 节）：

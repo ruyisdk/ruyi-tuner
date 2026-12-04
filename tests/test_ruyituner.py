@@ -531,6 +531,45 @@ class TextCountTest(unittest.TestCase):
             common.get_inst_count(_GOOD_IR, count_mode='bogus')
 
 
+class NonGlobalNameSizeFlagTest(unittest.TestCase):
+    """opt/llc 调用都带上放宽非全局值名字长度的参数."""
+
+    def _capture(self, func):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return SimpleNamespace(returncode=0, stdout=_GOOD_IR, stderr='')
+
+        with mock.patch.object(common.subprocess, 'run', side_effect=fake_run):
+            func()
+        return calls
+
+    def test_object_size_llc_uses_flag(self):
+        calls = self._capture(lambda: common.get_object_size(_GOOD_IR, '/tools'))
+        llc_cmd = calls[0]
+        self.assertIn(common.NON_GLOBAL_NAME_SIZE_FLAG, llc_cmd)
+        self.assertIn('-relocation-model=pic', llc_cmd)
+
+    def test_default_opt_level_uses_flag(self):
+        calls = self._capture(
+            lambda: common.get_instrcount(_GOOD_IR, ['-Oz'], '/tools',
+                                          count_mode='text'))
+        self.assertIn(common.NON_GLOBAL_NAME_SIZE_FLAG, calls[0])
+        self.assertIn('-Oz', calls[0])
+
+    def test_custom_pipeline_uses_flag(self):
+        calls = self._capture(
+            lambda: common.get_instrcount(_GOOD_IR, ['function(instcombine)'],
+                                          '/tools', count_mode='text'))
+        self.assertIn(common.NON_GLOBAL_NAME_SIZE_FLAG, calls[0])
+
+    def test_opt_stats_uses_flag(self):
+        calls = self._capture(
+            lambda: common._count_via_opt_stats(_GOOD_IR, '/tools/opt'))
+        self.assertIn(common.NON_GLOBAL_NAME_SIZE_FLAG, calls[0])
+
+
 class DatasetNameTest(unittest.TestCase):
     """dataset_output_name / dataset_arch_name: 输出命名与架构识别."""
 

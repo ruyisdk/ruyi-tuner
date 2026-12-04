@@ -32,7 +32,7 @@ sys.path.append(project_root)
 
 from utils.common import (find_clang, fix_loop_nesting, relax_instcombine_fixpoint,
                           get_object_file_text_size, get_c_object_size,
-                          get_instrcount, _tool_timeout)
+                          get_instrcount, _tool_timeout, NON_GLOBAL_NAME_SIZE_FLAG)
 
 
 def real_compile_with_seq(src_root, ll_items, obj_dir, clang, opt_tools_path,
@@ -62,11 +62,12 @@ def real_compile_with_seq(src_root, ll_items, obj_dir, clang, opt_tools_path,
         try:
             opt_ll = os.path.join(work, 'opt.ll')
             proc = subprocess.run([opt_path, '-S', f'-passes={seq_fixed}',
-                                   ll_path, '-o', opt_ll],
+                                   NON_GLOBAL_NAME_SIZE_FLAG, ll_path, '-o', opt_ll],
                                   capture_output=True, text=True,
                                   timeout=_tool_timeout())
             if proc.returncode == 0:
                 proc = subprocess.run([llc_path, '-relocation-model=pic',
+                                       NON_GLOBAL_NAME_SIZE_FLAG,
                                        '-filetype=obj', opt_ll, '-o', dst],
                                       capture_output=True, text=True,
                                       timeout=_tool_timeout())

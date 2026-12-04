@@ -17,6 +17,14 @@ sys.path.append(project_directory)
 # LLVM IR 文本排版规律: 标签在 0 列, 指令行固定缩进 2 列, switch 等续行缩进 4 列
 _INST_INDENT = 2
 
+# LLVM 默认把非全局值 (局部变量/基本块等) 的名字截断到 1024 字节, 截断后再做
+# 唯一化; 名字共享长前缀时 (如 brfusion/cfmelder 派生的 x.y.z 形式名字) 截断后
+# 会撞成同名, opt 直接报 `multiple definition of local value named '...'` 退出,
+# 整条候选被当成 opt 失败而白白丢掉 (实测: 两个仅在 1024 字节之后才不同的局部
+# 名, 默认 opt 报错退出, 放宽后正常解析). 评估管线统一把上限放宽到 1e7 字节,
+# 保证评分与实际编译对同一份 IR 的解析结果一致.
+NON_GLOBAL_NAME_SIZE_FLAG = '-non-global-value-max-name-size=10000000'
+
 # 预编译匹配`opt -passes=instcount -stats` 输出中的总指令数条目（例如:
 #   6 instcount - Number of instructions (of all types)）的正则表达式
 _STATS_TOTAL_INSTS_RE = re.compile(
@@ -45,7 +53,8 @@ def _opt_supports_stats(opt_path):
 
 def _count_via_opt_stats(ir_code, opt_path):
     '''用 `opt -passes=instcount -stats` 统计指令数; 失败(退出码非 0 或输出无统计行)返回 None.'''
-    r = subprocess.run([opt_path, '-passes=instcount', '-stats', '-disable-output', '-'],
+    r = subprocess.run([opt_path, '-passes=instcount', '-stats', '-disable-output',
+                        NON_GLOBAL_NAME_SIZE_FLAG, '-'],
                        input=ir_code, capture_output=True, text=True)
     if r.returncode != 0:
         return None
@@ -102,7 +111,7 @@ def get_object_size(ir_code, tools_path=None):
     obj_path = os.path.join(tmpdir, 'output.o')
     try:
         r = subprocess.run([llc_path, '-relocation-model=pic', '-filetype=obj',
-                            '-o', obj_path, '-'],
+                            NON_GLOBAL_NAME_SIZE_FLAG, '-o', obj_path, '-'],
                            input=ir_code, capture_output=True, text=True,
                            timeout=_tool_timeout())
         if r.returncode != 0:
@@ -613,7 +622,7 @@ def get_instrcount(ir_code, opt_flags, tools_path, count_mode='auto', timed_out=
         try:
             # 优化等级作为 opt 顶层参数; 目标架构由 IR 内嵌的 target triple 决定
             flag = f"-{pipeline[len('default<'):-1]}" if pipeline.startswith('default<') else pipeline
-            cmd_opt = [opt_path] + [flag] + ["-S"]
+            cmd_opt = [opt_path] + [flag] + [NON_GLOBAL_NAME_SIZE_FLAG] + ["-S"]
             result = subprocess.run(cmd_opt, input=input_code_io.getvalue(), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=_tool_timeout())
             after_ll_code = result.stdout
             return _count_after_opt(after_ll_code, ir_code, tools_path, count_mode, ok_out)
@@ -637,7 +646,7 @@ def get_instrcount(ir_code, opt_flags, tools_path, count_mode='auto', timed_out=
         # 先把 instcombine 放宽为不校验收敛 (见 relax_instcombine_fixpoint),
         # 再把 loop pass 嵌套进最近的 function pass (loop pass 不能单独运行)
         pipeline = fix_loop_nesting(relax_instcombine_fixpoint(pipeline))
-        cmd_opt = f'{opt_path} -S "-passes={pipeline}"'
+        cmd_opt = f'{opt_path} -S "-passes={pipeline}" {NON_GLOBAL_NAME_SIZE_FLAG}'
         try:
             result = subprocess.run(cmd_opt, shell=True, input=input_code_io.getvalue(), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=_tool_timeout())
             after_ll_code = result.stdout
