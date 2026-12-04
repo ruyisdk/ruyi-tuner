@@ -108,7 +108,8 @@ def _compute_baseline(ll_code, llvm_tools_path, opt_level, count_mode,
 
 def _ga_search(graph, nodes, fitness_function, population_size=100, generations=10,
                mutation_rate=0.5, selection_rate=0.1, max_length=2, seed_paths=None,
-               failure_sink=None, prune_callback=None, max_seq_len=GA_MAX_SEQ_LEN):
+               failure_sink=None, prune_callback=None, max_seq_len=GA_MAX_SEQ_LEN,
+               init_paths=None):
     """遗传算法搜索最优 pass 序列 (单文件与项目两种模式共用).
 
     fitness_function(path) 返回 (得分, 路径); 本函数返回 (最优得分, 最优路径).
@@ -119,7 +120,9 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
     prune_callback: 可选, 函数 (新失败观测, 当前图, 当前节点集) -> (新图, 新
     节点集); 返回的图与当前不同 (剔除了崩溃 pass) 时重建种群并在干净图上重新
     开始代数计数; 两个参数成对使用, 实现搜索中途的崩溃 pass 剔除.
-    max_seq_len: 交叉与变异产生的序列长度上限 (默认 GA_MAX_SEQ_LEN=60)."""
+    max_seq_len: 交叉与变异产生的序列长度上限 (默认 GA_MAX_SEQ_LEN=60).
+    init_paths: 可选, 初始种群中直接放入的种子序列 (如单 pass 排名种子与已有
+    序列), 只参与第一代进化; 与每代固定保留的 seed_paths 不同."""
     def rate_text(score):
         # 硬约束适应度下不可行个体得分为 -inf, 进度输出单独标注为"不可行"
         return '不可行' if score == float('-inf') else f'{score * 100:.2f}%'
@@ -182,6 +185,11 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
     # 遗传算法主循环
     random.seed(1234)  # 固定随机种子: 同图同参数下多次搜索结果一致
     population = generate_population(graph, nodes, population_size, max_length)
+    # 初始种子 (单 pass 排名种子与已有序列) 直接占种群前几位, 与随机个体一起
+    # 参与第一代评估; 只影响起点, 不每代保留 (每代固定保留的是 seed_paths)
+    if init_paths:
+        seeds = [list(p) for p in init_paths if p][:population_size]
+        population = seeds + population[:max(0, population_size - len(seeds))]
     # 种子序列固定占种群末尾若干位, 保证每代都有已知可用个体参与进化
     if seed_paths:
         population = population[:population_size - len(seed_paths)] + list(seed_paths)
@@ -206,6 +214,9 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
                         print('崩溃 pass 剔除后搜索图为空, 搜索提前结束.')
                         break
                     population = generate_population(graph, nodes, population_size, max_length)
+                    if init_paths:
+                        seeds = [list(p) for p in init_paths if p][:population_size]
+                        population = seeds + population[:max(0, population_size - len(seeds))]
                     if seed_paths:
                         population = (population[:population_size - len(seed_paths)]
                                       + list(seed_paths))
@@ -238,6 +249,68 @@ def _merge_nodes(nodes, extra_nodes):
     if not extra_nodes:
         return set(nodes)
     return set(nodes) | {n for n in extra_nodes if n}
+
+
+# 比优时视为真实提升的最小差异: 0.005%, 即缩减率展示到两位小数时半个显示单位;
+# 更小的差异打印成 "10.06% > 10.06%" 反而自相矛盾, 按持平处理
+_COST_EPS = 5e-5
+
+
+def _is_better_cost(cost, base):
+    """cost 是否明显优于 base (差异小于显示精度时按持平处理)."""
+    return cost - base > _COST_EPS
+
+
+def _prefer_warm_sequence(best_path, best_after, warm_path, warm_after,
+                          total_baseline):
+    """与热身候选序列 (已有序列) 在全部文件上比优, 返回采用的 (路径, 优化后总大小).
+
+    保证新搜索的结果不劣于已经搜到过的序列, 避免单条 GA 轨迹停在坏局部最优;
+    差异小于显示精度时保留本次 GA 结果."""
+    final_cost = (total_baseline - best_after) / total_baseline
+    warm_cost = (total_baseline - warm_after) / total_baseline
+    if _is_better_cost(warm_cost, final_cost):
+        print(f'全部文件上已有序列更优 ({warm_cost * 100:.2f}% > '
+              f'{final_cost * 100:.2f}%), 采用该序列.')
+        return list(warm_path), warm_after
+    if warm_cost > final_cost:
+        print(f'全部文件上已有序列与本次结果持平'
+              f' ({warm_cost * 100:.2f}% vs {final_cost * 100:.2f}%), 保留本次结果.')
+    return best_path, best_after
+
+
+def _rank_single_pass_seeds(nodes, bases, file_size, top_single=16, top_pair=8,
+                            subset_max=4):
+    """用最大的若干文件快速评估单 pass 收益, 为 GA 初始种群挑选种子序列.
+
+    只在最大的至多 subset_max 个文件上并行评分得到单 pass 排名; 取前
+    top_single 个单 pass 与前 6 名两两组合 (按子集得分排序取 top_pair) 作为
+    初始个体; 同时返回完整排名, 供后续局部搜索优先尝试靠前的 pass."""
+    indices = sorted(range(len(bases)), key=lambda i: bases[i], reverse=True)[:subset_max]
+    sub_base = sum(bases[i] for i in indices)
+    if not indices or sub_base <= 0:
+        return [], sorted(set(nodes))
+
+    def subset_score(path):
+        total = 0
+        for i in indices:
+            total += file_size(i, path)[0]
+        return (sub_base - total) / sub_base
+
+    node_list = sorted(set(nodes))
+    with ThreadPoolExecutor() as ex:
+        scores = list(ex.map(lambda n: subset_score([n]), node_list))
+    ranked = sorted(zip(scores, node_list), key=lambda x: x[0], reverse=True)
+    seeds = [[n] for _s, n in ranked[:top_single]]
+    top = [n for _s, n in ranked[:6]]
+    if len(top) >= 2:
+        combos = [[a, b] for a in top for b in top if a != b]
+        with ThreadPoolExecutor() as ex:
+            combo_scores = list(ex.map(subset_score, combos))
+        combo_ranked = sorted(zip(combo_scores, combos), key=lambda x: x[0],
+                              reverse=True)
+        seeds += [list(c) for _s, c in combo_ranked[:top_pair]]
+    return seeds, [n for _s, n in ranked]
 
 
 def LeverageSyner_GA_codesize_file(edges, ll_code, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_src=None, baseline_tools_path=None, extra_nodes=None, max_seq_len=GA_MAX_SEQ_LEN):
@@ -349,7 +422,7 @@ def _graph_without(graph, nodes, excluded):
     return clean_graph, clean_nodes
 
 
-def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_srcs=None, baseline_tools_path=None, extra_nodes=None, max_seq_len=GA_MAX_SEQ_LEN):
+def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_srcs=None, baseline_tools_path=None, extra_nodes=None, max_seq_len=GA_MAX_SEQ_LEN, warm_start_candidates=None):
     """为项目(全部输入文件)寻找一条公共的最优 pass 序列 (聚合适应度 GA).
 
     file_codes: [(文件名, .ll 源码), ...];
@@ -357,6 +430,9 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
     工具链 (基线计算用, 缺省与优化工具链相同);
     baseline_srcs: 与 file_codes 对齐的 C 源文件信息列表 (C 输入时由 run.py
     从基线清单查得), 逐文件传给基线计算, 未匹配到源文件的元素为 None;
+    warm_start_candidates: [(来源说明, 序列), ...] 热身候选序列 (既有同名
+    序列, 可含其他架构搜到的序列); 全部在全部文件上评分后取最优者作 GA 起点,
+    搜索结束后再与它比优, 保证结果不劣于已有序列;
     适应度 = (Σ基线 - Σ优化后) / Σ基线, 即按文件大小加权的整体缩减率,
     与调用方的汇总口径一致; 序列在个别文件上 opt 失败时回退原始 IR 计数
     (视为无收益, 自然被惩罚);
@@ -478,13 +554,40 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
             total_after += size
         return (total_baseline - total_after) / total_baseline, path
 
+    # 初始种群种子之一: 按最大的至多 4 个文件快速评估单 pass 收益, 取靠前的
+    # 单 pass 与两两组合 (只参与第一代进化, 不每代固定保留)
+    initial_seeds, _ranked_nodes = _rank_single_pass_seeds(nodes, bases, file_size)
+    # 热身候选: 已有的同名序列 (本架构与其它架构, pass 名与架构无关可互相迁移)
+    # 全部在全部文件上评分, 取最优者作起点、其余一并放入初始种群. 单条 GA 轨迹
+    # 容易停在坏局部最优, 而好序列往往已经在别的架构/历史运行中搜到过
+    warm_seeds = []
+    warm_start_path, warm_best_score, warm_best_label = None, None, ''
+    for label, cand_path in (warm_start_candidates or []):
+        seq = [str(p) for p in (cand_path or []) if p]
+        if not seq or seq in warm_seeds:
+            continue
+        warm_seeds.append(seq)
+        score, _ = aggregate_fitness(seq)
+        print(f'GA 热身候选: {label} {len(seq)} 个 pass, 全文件缩减率 {score * 100:.2f}%')
+        if warm_best_score is None or score > warm_best_score:
+            warm_start_path, warm_best_score = seq, score
+            warm_best_label = label
+    if warm_start_path:
+        initial_seeds = warm_seeds + initial_seeds
+        print(f'GA 热身种子: 采用 {warm_best_label} ({len(warm_start_path)} 个 pass;'
+              f' 候选序列 {len(warm_seeds)} 条).')
+    if initial_seeds:
+        print(f'GA 候选 pass: {len(nodes)} 个, 初始种子 {len(initial_seeds)} 个'
+              f' (单 pass/组合种子按最大的 {min(4, len(codes))} 个文件评分).')
+
     best_cost, best_path = _ga_search(graph, nodes, aggregate_fitness,
                                       population_size=POPULATION_SIZE, generations=GENERATIONS,
                                       mutation_rate=MUTATION_RATE, selection_rate=SELECTION_RATE,
                                       max_length=max_path_length,
                                       max_seq_len=max_seq_len,
                                       failure_sink=failure_sink,
-                                      prune_callback=prune_crashing_passes)
+                                      prune_callback=prune_crashing_passes,
+                                      init_paths=initial_seeds)
     # 最优序列若在个别文件上 opt 失败, 真实编译阶段只能对这些文件回退直通编译,
     # 项目内出现混合编译口径; 此时先定位元凶 pass, 再在剔除元凶的干净图上重搜
     failed_indices = [i for i in range(len(codes)) if not file_size(i, best_path)[1]]
@@ -522,5 +625,17 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
     if best_cost < 0:
         return [], 0.0, total_baseline, total_baseline
     after_count = total_baseline if best_cost <= 0 else round(total_baseline * (1.0 - best_cost))
+    # 与已有序列在全部文件上比优: 保证本次搜索的结果不劣于历史/其它架构搜到的序列
+    if warm_start_path:
+        def _total_after(path):
+            return sum(file_size(i, path)[0] for i in range(len(codes)))
+
+        chosen_path, chosen_after = _prefer_warm_sequence(
+            best_path, _total_after(best_path), warm_start_path,
+            _total_after(warm_start_path), total_baseline)
+        if list(chosen_path) != list(best_path):
+            best_path = list(chosen_path)
+            after_count = chosen_after
+            best_cost = (total_baseline - after_count) / total_baseline
     return best_path, best_cost, total_baseline, after_count
 

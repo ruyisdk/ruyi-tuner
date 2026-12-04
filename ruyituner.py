@@ -913,6 +913,9 @@ def main():
                 # 训练用的 pass 列表直接复用为 GA 搜索空间的扩展节点, 避免优化
                 # 阶段再现场生成一遍
                 run_cmd += ['--passfile', args.passfile]
+            if args.seq_library:
+                # 序列库同时作为 GA 热身候选来源 (跨架构/跨次迁移)
+                run_cmd += ['--seq_library', args.seq_library]
             if args.input_type == 'c':
                 # C 输入: 把基线清单传给 run.py, obj-size 计数方式下基线改用
                 # clang -O<level> -c 直接编译源码生成 .o 统计

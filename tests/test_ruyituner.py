@@ -437,6 +437,85 @@ class GaOperatorTest(unittest.TestCase):
                              ['a'])
 
 
+class WarmSequenceTest(unittest.TestCase):
+    """GA._is_better_cost / _prefer_warm_sequence: 与已有序列比优."""
+
+    def test_eps_treats_tiny_gain_as_tie(self):
+        self.assertFalse(ga._is_better_cost(0.1 + 1e-6, 0.1))
+        self.assertTrue(ga._is_better_cost(0.11, 0.1))
+
+    def test_warm_sequence_wins_when_better(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            path, after = ga._prefer_warm_sequence(['a'], 90, ['b'], 80, 100)
+        self.assertEqual(path, ['b'])
+        self.assertEqual(after, 80)
+
+    def test_tie_keeps_new_result(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            path, after = ga._prefer_warm_sequence(['a'], 80, ['b'], 80, 100)
+        self.assertEqual(path, ['a'])
+        self.assertEqual(after, 80)
+
+
+class RankSinglePassSeedsTest(unittest.TestCase):
+    """GA._rank_single_pass_seeds: 按最大文件子集评分排序单 pass."""
+
+    def test_ranks_nodes_by_subset_score(self):
+        bases = [100, 50]
+        sizes = {('a',): (100, True), ('b',): (100, True), ('c',): (90, True)}
+
+        def file_size(_index, path):
+            return sizes.get(tuple(path), (0, True))
+
+        seeds, ranked = ga._rank_single_pass_seeds(
+            {'a', 'b', 'c'}, bases, file_size, top_single=2, top_pair=1)
+        self.assertEqual(ranked[0], 'c')
+        self.assertEqual(seeds[0], ['c'])
+        self.assertEqual(len(seeds), 3)  # 2 个单 pass + 1 个组合
+
+    def test_empty_baseline_returns_no_seeds(self):
+        seeds, ranked = ga._rank_single_pass_seeds(
+            {'a'}, [0], lambda _i, _p: (0, True))
+        self.assertEqual(seeds, [])
+        self.assertEqual(ranked, ['a'])
+
+
+class CollectWarmCandidatesTest(unittest.TestCase):
+    """common.collect_warm_candidates: 跨架构热身候选查找与去重."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix='ruyituner_warm_')
+        self.lib = os.path.join(self.tmpdir, 'lib')
+        self.out = os.path.join(self.tmpdir, 'out')
+        os.makedirs(self.lib)
+        os.makedirs(self.out)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _write(self, directory, name, passes):
+        path = os.path.join(directory, name)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write('pass\n' + '\n'.join(passes) + '\n')
+
+    def test_finds_other_arch_and_dedupes(self):
+        self._write(self.lib, 'Step2_proj_x86_PassList.csv', ['module(globalopt)'])
+        self._write(self.lib, 'Step2_proj_riscv_PassList.csv', ['default<Os>'])
+        # 输出目录里与序列库内容相同的序列应被去重
+        self._write(self.out, 'Step2_proj_x86_PassList.csv', ['module(globalopt)'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            cands = common.collect_warm_candidates('proj_x86', self.lib, self.out)
+        labels = [label for label, _ in cands]
+        self.assertEqual(len(cands), 2)
+        self.assertIn('x86 序列(序列库)', labels)
+        self.assertIn('riscv 序列(序列库)', labels)
+
+    def test_none_found_returns_empty(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                common.collect_warm_candidates('proj_x86', self.lib, self.out), [])
+
+
 class TextCountTest(unittest.TestCase):
     """get_inst_count(text): 按缩进统计指令行, 空模块为 0."""
 
@@ -810,6 +889,8 @@ class RunCliHelpTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertIn('--passfile', proc.stdout)
         self.assertIn('--no_expand_nodes', proc.stdout)
+        self.assertIn('--seq_library', proc.stdout)
+        self.assertIn('--max-seq-length', proc.stdout)
 
 
 if __name__ == '__main__':

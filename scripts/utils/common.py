@@ -331,6 +331,47 @@ def opt_default_arch_name(opt_path):
     return _normalize_arch_name(arch)
 
 
+# 项目输出名后缀支持的架构 (与 dataset_arch_name 的归一简称一致)
+ARCH_SUFFIXES = ('x86', 'riscv', 'aarch64')
+
+
+def collect_warm_candidates(project_name, seq_library, out_dir):
+    '''收集 GA 热身候选序列: 同名项目的本架构与其它架构 Step2 PassList.
+
+    pass 名与架构无关, 其它架构搜到的序列可直接迁移; 查找顺序为同架构优先,
+    再其它架构, 最后无架构后缀的 Step2_<项目名>_PassList.csv; 目录先序列库
+    再输出目录. 返回 [(来源说明, [pass, ...]), ...].'''
+    own = next((s for s in ARCH_SUFFIXES if project_name.endswith(f'_{s}')), '')
+    base = project_name[:-len(own) - 1] if own else project_name
+    arch_order = ([own] if own else []) + [s for s in ARCH_SUFFIXES if s != own]
+    candidates = []
+    seen = []
+    for directory, origin in ((seq_library, '序列库'), (out_dir, '输出目录')):
+        if not directory:
+            continue
+        for arch in arch_order:
+            name = (f'Step2_{base}_{arch}_PassList.csv' if arch
+                    else f'Step2_{base}_PassList.csv')
+            path = os.path.join(directory, name)
+            if not os.path.isfile(path):
+                continue
+            with open(path, encoding='utf-8') as fh:
+                seq = [line.strip() for line in fh
+                       if line.strip() and line.strip() != 'pass']
+            if not seq or seq in seen:
+                continue
+            seen.append(seq)
+            label = f'{arch} 序列({origin})' if arch else f'未标架构序列({origin})'
+            print(f'GA 热身候选: 读取 {path} ({len(seq)} 个 pass).')
+            candidates.append((label, seq))
+    if not candidates:
+        pattern = f'Step2_{base}_<架构>_PassList.csv'
+        tried = ', '.join(os.path.join(d, pattern)
+                          for d in (seq_library, out_dir) if d)
+        print(f'GA 热身种子: 未找到已有序列 (尝试过: {tried})')
+    return candidates
+
+
 def read_paircsv_pairs(paircsv):
     '''读取 Step1 协同对 CSV, 返回 [(passA, passB), ...].
 
