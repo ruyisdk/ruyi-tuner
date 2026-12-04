@@ -517,6 +517,69 @@ class CollectWarmCandidatesTest(unittest.TestCase):
                 common.collect_warm_candidates('proj_x86', self.lib, self.out), [])
 
 
+class PassSynerCountingToleranceTest(unittest.TestCase):
+    """PassSyner: 计数完全不可得时按失败处理, 不让整个训练中断."""
+
+    def setUp(self):
+        from utils import PassSyner as ps_mod
+        self.ps_mod = ps_mod
+        self.tmpdir = tempfile.mkdtemp(prefix='ruyituner_psyner_')
+        self.ll_path = os.path.join(self.tmpdir, 'a.ll')
+        with open(self.ll_path, 'w', encoding='utf-8') as fh:
+            fh.write(_GOOD_IR)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _make(self, passes):
+        return self.ps_mod.PassSyner(self.tmpdir, '/tools', passes, 1,
+                                     count_mode='text', search_scope='file')
+
+    def test_single_pass_count_failure_blacklists_pass(self):
+        calls = []
+
+        def fake_count(ir, flags, **kwargs):
+            calls.append(list(flags))
+            if flags == ['bad-pass']:
+                raise RuntimeError('计数不可用')
+            return 10
+
+        with mock.patch.object(self.ps_mod, 'get_instrcount', side_effect=fake_count), \
+                contextlib.redirect_stdout(io.StringIO()):
+            _, pairs, failed = self._make(['bad-pass'])._process_file(self.ll_path)
+        self.assertEqual(failed, {'bad-pass'})
+        self.assertEqual(pairs, [])
+
+    def test_pair_count_failure_is_counted_and_skipped(self):
+        def fake_count(ir, flags, **kwargs):
+            if len(flags) == 2:
+                raise RuntimeError('计数不可用')
+            return 10 if flags else 20
+
+        with mock.patch.object(self.ps_mod, 'get_instrcount', side_effect=fake_count), \
+                contextlib.redirect_stdout(io.StringIO()) as buf:
+            _, pairs, failed = self._make(['p1', 'p2'])._process_file(self.ll_path)
+        self.assertEqual(pairs, [])
+        self.assertEqual(failed, set())
+        self.assertIn('组合级 opt 失败', buf.getvalue())
+
+    def test_baseline_failure_retries_then_raises(self):
+        calls = []
+
+        def fake_count(ir, flags, **kwargs):
+            calls.append(list(flags))
+            raise RuntimeError('计数不可用')
+
+        with mock.patch.object(self.ps_mod, 'get_instrcount', side_effect=fake_count), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(RuntimeError) as ctx:
+                self._make(['p1'])._process_file(self.ll_path)
+        # 基线计数重试一次后快速失败, 不进入 pass 与组合的枚举
+        self.assertEqual(len(calls), 2)
+        self.assertIn('训练阶段计数不可用', str(ctx.exception))
+        self.assertIn('a.ll', str(ctx.exception))
+
+
 class TextCountTest(unittest.TestCase):
     """get_inst_count(text): 按缩进统计指令行, 空模块为 0."""
 

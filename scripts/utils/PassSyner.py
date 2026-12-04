@@ -12,6 +12,20 @@ class PassSyner:
         self.count_mode = count_mode
         self.search_scope = search_scope
 
+    def _count(self, ll_code, flags, timed_out=None, ok_out=None):
+        '''统计一组 pass 处理后的代码大小; 连原始 IR 都统计不了时返回 None.
+
+        get_instrcount 在候选管线失败时会回退统计原始 IR, 只有回退也统计不了
+        (工具被内存上限终止 / 进程被杀 / 并发过高拿不到资源) 才抛 RuntimeError;
+        这类失败多半是瞬时资源问题, 直接抛出会让整个训练中断, 因此这里转成 None
+        交由调用方按"该 pass/该组合运行失败"处理 (剔除或跳过).'''
+        try:
+            return get_instrcount(ll_code, flags, tools_path=self.llvm_tools_path,
+                                  count_mode=self.count_mode, timed_out=timed_out,
+                                  ok_out=ok_out)
+        except RuntimeError:
+            return None
+
     def _process_file(self, filepath, index=None, total=None):
         with open(filepath, 'r') as ll_file:
             ll_code = ll_file.read()
@@ -21,7 +35,15 @@ class PassSyner:
         name = os.path.basename(filepath)
         _log_line(f'{tag}Processing: {filepath}')
 
-        original_codesize = get_instrcount(ll_code, [], tools_path=self.llvm_tools_path, count_mode=self.count_mode)
+        original_codesize = self._count(ll_code, [])
+        if original_codesize is None:
+            # 原始 IR 都统计不了: 多半是瞬时资源问题 (内存/进程数), 重试一次
+            original_codesize = self._count(ll_code, [])
+        if original_codesize is None:
+            # 训练阶段拿不到基线就无法枚举协同对, 快速失败比默默算错安全
+            raise RuntimeError(
+                f'训练阶段计数不可用: {name} 的原始 IR 无法统计'
+                f' (工具链: {self.llvm_tools_path})')
         syner_passpairs = []
         action_aval = []
 
@@ -37,9 +59,11 @@ class PassSyner:
         # find valid passes
         for action in self.Passes:
             ok = [True]
-            action_ic = get_instrcount(ll_code, [action], tools_path=self.llvm_tools_path,
-                                       count_mode=self.count_mode, timed_out=timed_out,
-                                       ok_out=ok)
+            action_ic = self._count(ll_code, [action], timed_out=timed_out, ok_out=ok)
+            if action_ic is None:
+                # 计数完全不可得 (工具被杀/内存超限): 当作单独运行即失败处理
+                failed.add(action)
+                continue
             if not ok[0] and action not in timed_out:
                 failed.add(action)
             sinpass_ic.update({action: action_ic})
@@ -61,11 +85,9 @@ class PassSyner:
                     continue
                 code_size_org = sinpass_ic.get(action2)
                 ok = [True]
-                code_size_now = get_instrcount(ll_code, [action1, action2],
-                                               tools_path=self.llvm_tools_path,
-                                               count_mode=self.count_mode,
-                                               timed_out=timed_out, ok_out=ok)
-                if not ok[0]:
+                code_size_now = self._count(ll_code, [action1, action2],
+                                            timed_out=timed_out, ok_out=ok)
+                if code_size_now is None or not ok[0]:
                     pair_failures += 1
                     continue
                 code_size_change = code_size_org - code_size_now
