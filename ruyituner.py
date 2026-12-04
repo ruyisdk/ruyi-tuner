@@ -568,11 +568,15 @@ def check_reused_passlist(passlist_path, result_json_path, opt_tools_path,
     seq = read_passlist(passlist_path)
     if not seq:
         raise SystemExit(f'{passlist_path}: pass 序列为空, 无法进行实际编译对比.')
-    names = {_pass_base_name(p) for p in seq}
+    # default<Ox> 是整条默认优化管线的别名, 不注册在 opt --print-passes 中,
+    # 单独视为已知写法 (搜索空间扩展会产生这类序列元素)
+    base_names = {_pass_base_name(p) for p in seq}
+    default_pipelines = {n for n in base_names if n == 'default'}
+    names = base_names - default_pipelines
     opt_path = os.path.join(opt_tools_path, 'opt')
     registered = get_opt_pass_names(opt_path)
     unknown = sorted(n for n in names if n not in registered)
-    print(f'[ruyituner] pass 序列复用检查: 序列 {len(seq)} 个 pass ({len(names)} 个唯一); '
+    print(f'[ruyituner] pass 序列复用检查: 序列 {len(seq)} 个 pass ({len(base_names)} 个唯一); '
           f'当前优化工具链 opt 版本: {get_opt_version(opt_path) or "未知"}')
     if unknown and len(unknown) == len(names):
         raise SystemExit(
@@ -905,6 +909,10 @@ def main():
                        '--max-path-length', str(args.max_path_length),
                        '--output_dir', out_dir,
                        '--project_name', project_name]
+            if args.passfile:
+                # 训练用的 pass 列表直接复用为 GA 搜索空间的扩展节点, 避免优化
+                # 阶段再现场生成一遍
+                run_cmd += ['--passfile', args.passfile]
             if args.input_type == 'c':
                 # C 输入: 把基线清单传给 run.py, obj-size 计数方式下基线改用
                 # clang -O<level> -c 直接编译源码生成 .o 统计

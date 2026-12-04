@@ -34,6 +34,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, 'scripts')
 TRAIN_PY = os.path.join(SCRIPTS, 'train.py')
+RUN_PY = os.path.join(SCRIPTS, 'run.py')
 RUN_CSIBE_PY = os.path.join(SCRIPTS, 'run_csibe.py')
 
 # ruyituner.py 与 utils.common 都可以直接 import (没有模块级参数解析)
@@ -41,6 +42,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, SCRIPTS)
 import ruyituner as rt  # noqa: E402  (依赖上面的 sys.path 注入)
 from utils import common  # noqa: E402
+from utils import GA as ga  # noqa: E402
 
 
 # ---------------------------------------------------------------- 测试用假 opt
@@ -323,6 +325,23 @@ class RelaxInstcombineFixpointTest(unittest.TestCase):
                              'function(instcombine)')
 
 
+class MergeNodesTest(unittest.TestCase):
+    """GA._merge_nodes: 搜索空间扩展节点并入节点集."""
+
+    def test_none_keeps_original_nodes(self):
+        self.assertEqual(ga._merge_nodes({'a', 'b'}, None), {'a', 'b'})
+
+    def test_extra_nodes_are_merged(self):
+        self.assertEqual(ga._merge_nodes({'a'}, ['b', 'default<Oz>']),
+                         {'a', 'b', 'default<Oz>'})
+
+    def test_blank_entries_dropped(self):
+        self.assertEqual(ga._merge_nodes(set(), ['', None, 'x']), {'x'})
+
+    def test_empty_extra_list_is_noop(self):
+        self.assertEqual(ga._merge_nodes({'a'}, []), {'a'})
+
+
 class TextCountTest(unittest.TestCase):
     """get_inst_count(text): 按缩进统计指令行, 空模块为 0."""
 
@@ -524,6 +543,13 @@ class CheckReusedArtifactTest(unittest.TestCase):
         text = self._check(path)
         self.assertIn('1 个 pass 在当前 opt 中不存在', text)
 
+    def test_default_pipeline_is_known(self):
+        # default<Ox> 不在 opt --print-passes 注册表里, 但不应被当成未知 pass
+        path = self._write_seq(['default<Os>'])
+        text = self._check(path)
+        self.assertNotIn('不存在', text)
+        self.assertIn('pass 序列复用检查', text)
+
     def test_missing_result_json_notice(self):
         path = self._write_seq(['module(globalopt)'])
         self.assertIn('没有配套的 Result.json', self._check(path))
@@ -678,6 +704,17 @@ class RunCsibeDryRunTest(unittest.TestCase):
         proc = self._dry_run(['--reuse_pairs'])
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
         self.assertIn('--reuse_pairs', proc.stdout)
+
+
+class RunCliHelpTest(unittest.TestCase):
+    """run.py --help: 搜索空间扩展相关参数存在."""
+
+    def test_help_lists_expansion_flags(self):
+        proc = subprocess.run([sys.executable, RUN_PY, '--help'],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn('--passfile', proc.stdout)
+        self.assertIn('--no_expand_nodes', proc.stdout)
 
 
 if __name__ == '__main__':

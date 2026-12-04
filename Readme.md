@@ -12,7 +12,7 @@ RuyiTuner 是一款基于优化协同效应分析的 LLVM 编译优化调优工�
 
 1. **训练阶段** (train.py): 首先根据所用 LLVM 工具链版本自动生成匹配的 Pass 列表——从 `opt --print-passes` 读取注册表，剔除观察/调试类、插桩类、CFG 结构化/规范化类的 `unify-loop-exits` 与 `fix-irreducible`（两者都要求 CFG 中所有终结指令为 `br`，单独用于含 `switch`/`indirectbr` 的通用 IR 会 assert/崩溃——后者在 CSiBE bzip2 的 `decompress.ll` 上实测 SIGSEGV，且都不是代码体积优化 Pass，在合成测试 IR 上却能通过验证，所以必须在生成阶段就剔除）、GPU/加速器专用类的 `hipstdpar-interpose-alloc`/`hipstdpar-math-fixup`/`hipstdpar-select-accelerator-code`/`kernel-info` 等（本工具只做 CPU 代码体积优化：`select-accelerator-code` 会把非加速器代码整段移除、直接制造“代码没了所以体积小了”的退化解，其余分别改写分配与数学库调用、或只给函数打 GPU kernel 元数据；`amdgpu-*`/`amdgcn-*`/`si-*`/`nvptx-*`/`nvvm-*`/`gpu-*` 前缀一并兜住，换用带 GPU 后端的工具链时同样剔除）、已知会误编译的 `structurizecfg`（AMDGPU 专用 CFG 结构化 Pass，单独用于通用 IR 时缺少 `LowerSwitch`/`AMDGPUUnifyDivergentExitNodes`/`FixIrreducible`/`UnifyLoopExits` 等前置处理，会错误处理 `switch`、不可规约 CFG 和多出口 region）以及会清空整个模块的 `internalize` 等无益 Pass，并对每个候选 Pass 进行运行与输出可解析性双重验证；随后对数据集中的每个 .ll 文件逐一测试所有单 Pass 与 Pass 对组合，找出"组合效果严格优于单 Pass"的协同对；单独运行即失败（opt 崩溃或输出无法统计）的 Pass 按文件剔除、不再参与该文件的 Pass 对组合测试，两个 Pass 单独可用但组合后失败则只跳过该组合（该组合不计入协同对，不会出现在最终输出的协同对列表 `Step1_<项目名>_<架构>_EnumeratedPairs.csv` 中）；`--search_scope project` 时进一步把"在任一文件上单独运行即失败"的 Pass 汇总成全局黑名单，最终输出的协同对列表中不再含有这些 Pass（避免优化阶段为项目公共序列评分时再次触发它们的崩溃）。**输出产物**：`output/Step1_<项目名>_<架构>_EnumeratedPairs.csv`（全部文件协同对的去重枚举，供优化阶段使用；架构后缀取自数据集 .ll 内嵌 target triple，用于区分不同架构，项目名已含架构名或取不到架构时不追加）（对应工作流程图 1-3 部分）。
 
-2. **优化阶段** (run.py): 以训练得到的协同对为有向图搜索空间，基于遗传算法搜索最优 Pass 序列；适应度定义为相对指定优化等级基线（`--opt-level`，默认 Oz）的指令数缩减比例 `(基线指令数 - 优化后指令数) / 基线指令数`，最终输出每个文件的最优 Pass 序列、代码缩减率与当前整体平均缩减率；`--search_scope project` 时改为按文件大小加权的整体缩减率 `(Σ基线 − Σ优化后) / Σ基线`，为全部文件寻找一条公共序列。**输出产物**：project 模式下把最优 pass 序列写入 `output/Step2_<项目名>_<架构>_PassList.csv`（每行一个 pass、保持顺序），并把基线/优化后大小与整体缩减率写入 `output/Step2_<项目名>_<架构>_Result.json`，供实际编译对比阶段复用；file 模式仅逐文件打印、不落盘（对应工作流程图 4-5 部分）。
+2. **优化阶段** (run.py): 以训练得到的协同对为有向图搜索空间（GA 节点 = 协同对端点 + 当前工具链的完整 pass 列表 + `default<O1..Oz>` 整条默认管线，后两者以孤立节点形式进入种群，使未形成协同对的 pass 也能进入候选序列；`--no_expand_nodes` 可退回只使用协同对端点），基于遗传算法搜索最优 Pass 序列；适应度定义为相对指定优化等级基线（`--opt-level`，默认 Oz）的指令数缩减比例 `(基线指令数 - 优化后指令数) / 基线指令数`，最终输出每个文件的最优 Pass 序列、代码缩减率与当前整体平均缩减率；`--search_scope project` 时改为按文件大小加权的整体缩减率 `(Σ基线 − Σ优化后) / Σ基线`，为全部文件寻找一条公共序列。**输出产物**：project 模式下把最优 pass 序列写入 `output/Step2_<项目名>_<架构>_PassList.csv`（每行一个 pass、保持顺序），并把基线/优化后大小与整体缩减率写入 `output/Step2_<项目名>_<架构>_Result.json`，供实际编译对比阶段复用；file 模式仅逐文件打印、不落盘（对应工作流程图 4-5 部分）。
 
 3. **实际编译对比阶段** (real_compile.py): 仅 C 输入且项目模式（`--input_type c` 且 `--search_scope project`）时执行，由 ruyituner.py 调用——读取优化阶段写出的 `Step2_<项目名>_<架构>_PassList.csv` 与 `Step2_<项目名>_<架构>_Result.json`（`--reuse_seq` 时读取复用的序列文件；Result.json 缺失或其中优化等级与本次不一致时，按基线清单现场用 `clang -O<level> -c` 重算基线），用找到的最优序列实际编译源码（前端 IR 复用 C→IR 阶段生成的 .ll，管线 `opt 序列 → llc pic` 与评分口径一致，失败回退 clang 直通编译），.o 输出到 `output/<项目名>_<架构>/`，最终输出 clang 基线大小、按优化序列实际编译后总大小与实际代码体积缩减率，并把本阶段关键数据留存到 `output/Step3_<项目名>_<架构>_data.txt`（对应工作流程图 6 部分）。
 
@@ -225,6 +225,8 @@ python3 train.py \
 
 **整体优化过程：** 默认情况下，`--search_scope file`，以 Step1 中的协同对为有向边构建搜索图（节点是 Pass，边表示"先 A 后 B"的协同关系）；初始种群在图中随机游走生成长度不超过 2 的序列，之后通过多代交叉与变异不断进化。每个个体都会被真正执行一遍（`opt -passes=<序列>`）并按指令数打分。对数据集中的每个 .ll 文件独立运行一次 GA，输出该文件的最优 Pass 序列与得分。
 
+**搜索空间扩展：** 协同对只能覆盖训练时两两组合有效的 Pass，未形成协同对的 Pass（以及"在已优化 IR 上再跑一整轮默认优化管线"这种整条管线候选）原本永远进不了候选序列。优化阶段因此把搜索空间扩展为三部分：Step1 协同对端点、当前优化工具链生成并验证过的完整 pass 列表（未提供 `--passfile` 时现场调用 `train.py --gen_passlist_only` 生成，约 1 秒，写入临时目录）、以及 `default<O1>`/`default<O2>`/`default<O3>`/`default<Os>`/`default<Oz>` 五个整条默认管线别名。后两部分中的节点没有协同对边，以孤立节点形式参与搜索（可作单元素序列或序列起点）。运行开始会打印实际节点规模，最优序列也可能是单个 `default<Ox>`；`--no_expand_nodes` 关闭扩展（退回旧行为），`--passfile` 可直接指定一份 pass 列表（ruyituner.py 会把训练用到的列表透传下来，避免重复生成）。
+
 `--search_scope project` 时行为不同：为全部输入文件寻找一条公共的最优 Pass 序列——GA 适应度改为按文件大小加权的整体缩减率 `(Σ基线 − Σ优化后) / Σ基线`（与 Mean Reduction Rate 同口径），序列在个别文件上 opt 失败时回退原始 IR 计数（视为无收益，会被自然惩罚）；搜索中途每代评估后检查 opt 失败观测，一旦出现立即定位单独运行即崩溃的元凶 pass 并从搜索图中剔除，在干净图上重建种群继续搜索（图被剔空则提前结束）；若最优序列仍因组合性崩溃（没有单独运行的元凶）在个别文件上 opt 失败（真实编译阶段会回退直通编译、项目内出现混合编译口径），则定位元凶 pass 把这些 pass 从搜索图中剔除，再在剔除后的干净图上按“全文件可用”硬约束重搜一条对所有文件都适用的公共序列（找不到时保持原序列，失败文件按无收益计分）；最终输出公共 Pass 序列、总基线大小、总优化后大小与整体缩减率，不再逐文件输出。
 
 **评分标准：** 先计算基线——用 `--opt-level` 指定的优化等级（默认 Oz）直接优化该文件得到的指令数（`--count_mode obj-size` 下为 .o 文件的 .text 段字节大小）。`--input_type c` 且 `--count_mode obj-size` 时，基线改为真实编译口径：直接用 clang 以该优化等级把源文件编译为 .o 并统计 .text 大小（`clang -O<level> -c`），不再经过 C→IR→opt 中间过程，clang 编译失败时回退 IR 口径基线；其余输入/计数组合基线口径不变。每个文件的 Code Size Reduction Rate = (基线 - GA序列优化后) / 基线。Code Size Reduction Rate 为正表示 GA 序列比基线更短（有效改进，例如 10% 表示再少 10%）；为 0 表示与基线持平；最优个体为负时不输出（负值与比基线更差的路径没有意义，按无收益记 0%）；为 100% 属于异常（模块被清空，通常是 internalize 类 pass 导致）。Mean Reduction Rate 是所有文件按大小加权汇总的整体平均缩减率：
@@ -251,6 +253,8 @@ python3 run.py \
 - `--opt-level`: (可选) GA基线评分的优化等级O0/O1/O2/O3/Os/Oz，默认Oz
 - `--count_mode`: (可选) 指令计数方式开关 auto/opt-stats/text/obj-size，默认obj-size
 - `--search_scope`: (可选) 最优pass序列的搜索范围 file/project，默认file；project=为整个项目找一条公共序列，输出公共序列与整体缩减率，不再逐文件输出
+- `--passfile`: (可选) pass 列表文件，其中的 pass 会作为扩展节点并入 GA 搜索空间；不提供时现场调用 train.py 生成（ruyituner.py 会把训练用的列表透传下来）
+- `--no_expand_nodes`: (可选) 布尔开关，关闭搜索空间扩展，GA 节点只保留协同对端点（旧行为）
 
 **输出：** 两种 `--search_scope` 模式的输出不同：
 
@@ -414,7 +418,7 @@ python3 scripts/run_csibe.py \
 - 数据集中的 .ll 文件需内嵌 `target triple`，且不要带 `optnone` 属性（以 `--opt-level O0` 生成时加 `-Xclang -disable-O0-optnone`，其余优化等级前端不会产生该属性）；否则 opt 会跳过全部 pass，导致单 Pass 不生效、训练找不到协同对；
 - 在x86环境下，训练/优化 RISC-V 数据集时，把 `--dataset` 指向 `datasets/ll_files/riscv`，并搭配面向 RISC-V 的交叉编译工具链（即默认目标为 riscv64 的 LLVM 构建），使 pass 列表与基线评分都按 RISC-V 语义执行。
 - 复用旧协同对（`--reuse_pairs`）时务必使用生成该协同对时的同一优化工具链：不同LLVM版本/构建的opt注册的pass不同，旧协同对中的pass在新opt中可能不存在或行为变化，导致GA结果劣化；工具会打印警告但不会阻止运行（全部pass都不存在时除外）。`pair_library/` 中现有 51 个协同对均由 LLVM 22.1.0-rc2 生成（x86/riscv/aarch64 各用对应架构的 22.1.0-rc2 构建），复用这些协同对时应搭配同版本的三套优化工具链。
-- 复用旧 pass 序列（`--reuse_seq`）同理：应搭配生成该序列时的优化工具链，序列中不再注册的pass会在实际编译时按失败回退直通编译（警告不阻止运行）；若换了基线工具链或编译参数（`--c_std`/`--c_flags`/`--opt-level`）重跑，基线会按新口径现场重算，缩减率与旧运行不具可比性。
+- 复用旧 pass 序列（`--reuse_seq`）同理：应搭配生成该序列时的优化工具链，序列中不再注册的pass会在实际编译时按失败回退直通编译（警告不阻止运行）；序列中的 `default<O1..Oz>` 是整条默认管线别名、不在 `opt --print-passes` 注册表里，复用检查会把它视为已知写法而不会误报；若换了基线工具链或编译参数（`--c_std`/`--c_flags`/`--opt-level`）重跑，基线会按新口径现场重算，缩减率与旧运行不具可比性。
 
 ## 运行测试
 

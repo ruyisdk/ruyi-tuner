@@ -187,7 +187,17 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
     return final_fitness_scores[0][0], final_fitness_scores[0][1]
 
 
-def LeverageSyner_GA_codesize_file(edges, ll_code, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_src=None, baseline_tools_path=None):
+def _merge_nodes(nodes, extra_nodes):
+    """把搜索空间扩展节点 (完整 pass 列表与 default<Ox> 整条管线) 并入节点集.
+
+    extra_nodes 中不与任何协同对相连的节点以孤立节点形式进入种群 (只能作为
+    长度为 1 的个体或序列起点), 这样未形成协同对的 pass 也能被搜索到."""
+    if not extra_nodes:
+        return set(nodes)
+    return set(nodes) | {n for n in extra_nodes if n}
+
+
+def LeverageSyner_GA_codesize_file(edges, ll_code, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_src=None, baseline_tools_path=None, extra_nodes=None):
         # 基线: C 输入(obj-size 计数)时直接用 clang -O<level> -c 编译源码统计 .o,
         # 否则按用户指定的优化等级(opt_level, 默认Oz)优化 O0 级 IR 后计数/测大小;
         # 基线计算用 baseline_tools_path (缺省同优化工具链), 序列评分用 llvm_tools_path
@@ -210,6 +220,8 @@ def LeverageSyner_GA_codesize_file(edges, ll_code, llvm_tools_path, opt_level='O
             graph[start].append(end)
             nodes.add(start)
             nodes.add(end)
+        # 搜索空间扩展: 并入完整 pass 列表与 default<Ox> 整条管线 (孤立节点)
+        nodes = _merge_nodes(nodes, extra_nodes)
 
         # 遗传算法参数
         POPULATION_SIZE = 100
@@ -293,7 +305,7 @@ def _graph_without(graph, nodes, excluded):
     return clean_graph, clean_nodes
 
 
-def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_srcs=None, baseline_tools_path=None):
+def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_srcs=None, baseline_tools_path=None, extra_nodes=None):
     """为项目(全部输入文件)寻找一条公共的最优 pass 序列 (聚合适应度 GA).
 
     file_codes: [(文件名, .ll 源码), ...];
@@ -345,6 +357,8 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
         graph[start].append(end)
         nodes.add(start)
         nodes.add(end)
+    # 搜索空间扩展: 并入完整 pass 列表与 default<Ox> 整条管线 (孤立节点)
+    nodes = _merge_nodes(nodes, extra_nodes)
 
     # 遗传算法参数 (与单文件模式一致)
     POPULATION_SIZE = 100
