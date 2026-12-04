@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import defaultdict
 from types import SimpleNamespace
 from unittest import mock
 
@@ -340,6 +341,100 @@ class MergeNodesTest(unittest.TestCase):
 
     def test_empty_extra_list_is_noop(self):
         self.assertEqual(ga._merge_nodes({'a'}, []), {'a'})
+
+
+class GaOperatorTest(unittest.TestCase):
+    """GA._ga_crossover / _ga_mutate: 交叉截断与允许重复 pass 的变异算子."""
+
+    def test_default_max_seq_len(self):
+        self.assertEqual(ga.GA_MAX_SEQ_LEN, 60)
+
+    def test_crossover_truncates_to_max_len(self):
+        with mock.patch.object(ga.random, 'choice', return_value='b'):
+            child1, child2 = ga._ga_crossover(['a', 'b', 'c'], ['b', 'c', 'd'],
+                                              max_len=3)
+        self.assertEqual(child1, ['a', 'b', 'c'])
+        # child2 = parent2[:0] + parent1[1:] = ['b', 'c'] (未超上限, 原样返回)
+        self.assertEqual(child2, ['b', 'c'])
+
+    def test_crossover_without_common_nodes_keeps_parents(self):
+        parent1, parent2 = ['a'], ['b']
+        self.assertEqual(ga._ga_crossover(parent1, parent2, max_len=5),
+                         (parent1, parent2))
+
+    def test_mutate_skips_when_rate_not_hit(self):
+        with mock.patch.object(ga.random, 'random', return_value=0.9):
+            self.assertEqual(
+                ga._ga_mutate(['a'], 0.5, {'a', 'b'}, defaultdict(list), 60),
+                ['a'])
+
+    def test_mutate_append_allows_duplicate_pass(self):
+        with mock.patch.object(ga.random, 'random', return_value=0.0), \
+                mock.patch.object(ga.random, 'choices', return_value=['append']), \
+                mock.patch.object(ga.random, 'choice', return_value='a'):
+            self.assertEqual(
+                ga._ga_mutate(['a'], 0.5, {'a'}, defaultdict(list), 60),
+                ['a', 'a'])
+
+    def test_mutate_append_respects_max_seq_len(self):
+        with mock.patch.object(ga.random, 'random', return_value=0.0), \
+                mock.patch.object(ga.random, 'choices', return_value=['append']), \
+                mock.patch.object(ga.random, 'choice', return_value='c'):
+            self.assertEqual(
+                ga._ga_mutate(['a', 'b'], 0.5, {'a', 'b', 'c'}, defaultdict(list), 2),
+                ['a', 'b'])
+
+    def test_mutate_delete(self):
+        with mock.patch.object(ga.random, 'random', return_value=0.0), \
+                mock.patch.object(ga.random, 'choices', return_value=['delete']), \
+                mock.patch.object(ga.random, 'randrange', return_value=0):
+            self.assertEqual(
+                ga._ga_mutate(['a', 'b'], 0.5, {'a', 'b'}, defaultdict(list), 60),
+                ['b'])
+
+    def test_mutate_replace_can_repeat_pass(self):
+        with mock.patch.object(ga.random, 'random', return_value=0.0), \
+                mock.patch.object(ga.random, 'choices', return_value=['replace']), \
+                mock.patch.object(ga.random, 'randrange', return_value=0), \
+                mock.patch.object(ga.random, 'choice', return_value='b'):
+            self.assertEqual(
+                ga._ga_mutate(['a', 'b'], 0.5, {'a', 'b'}, defaultdict(list), 60),
+                ['b', 'b'])
+
+    def test_mutate_swap(self):
+        with mock.patch.object(ga.random, 'random', return_value=0.0), \
+                mock.patch.object(ga.random, 'choices', return_value=['swap']), \
+                mock.patch.object(ga.random, 'randrange', return_value=0):
+            self.assertEqual(
+                ga._ga_mutate(['a', 'b'], 0.5, {'a', 'b'}, defaultdict(list), 60),
+                ['b', 'a'])
+
+    def test_mutate_truncate(self):
+        with mock.patch.object(ga.random, 'random', return_value=0.0), \
+                mock.patch.object(ga.random, 'choices', return_value=['truncate']), \
+                mock.patch.object(ga.random, 'randrange', return_value=1):
+            self.assertEqual(
+                ga._ga_mutate(['a', 'b', 'c'], 0.5, {'a', 'b', 'c'},
+                              defaultdict(list), 60),
+                ['a'])
+
+    def test_mutate_extend_follows_graph(self):
+        graph = defaultdict(list)
+        graph['a'].append('b')
+        with mock.patch.object(ga.random, 'random', return_value=0.0), \
+                mock.patch.object(ga.random, 'choices', return_value=['extend']), \
+                mock.patch.object(ga.random, 'choice', side_effect=[0, 'b']):
+            self.assertEqual(ga._ga_mutate(['a'], 0.5, {'a', 'b'}, graph, 60),
+                             ['a', 'b'])
+
+    def test_mutate_extend_stops_at_max_seq_len(self):
+        graph = defaultdict(list)
+        graph['a'].append('b')
+        with mock.patch.object(ga.random, 'random', return_value=0.0), \
+                mock.patch.object(ga.random, 'choices', return_value=['extend']), \
+                mock.patch.object(ga.random, 'choice', side_effect=[0, 'b']):
+            self.assertEqual(ga._ga_mutate(['a'], 0.5, {'a', 'b'}, graph, 1),
+                             ['a'])
 
 
 class TextCountTest(unittest.TestCase):

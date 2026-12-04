@@ -1,6 +1,84 @@
+import random
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from utils.common import get_c_object_size, get_instrcount
+
+# 序列长度上限: 交叉是"头 + 尾"拼接, 结果可能比两个父代都长; 不设上限时
+# "更长→略优→被选中→交叉更长"会形成棘轮, 序列一路涨到几百个 pass, 而每代要
+# 评 100 个个体, 评分成本随长度近似线性上升. 变异也只在此长度内追加
+GA_MAX_SEQ_LEN = 60
+
+
+def _ga_crossover(parent1, parent2, max_len=None):
+    """单点交叉: 以共同的 pass 为切点交换尾部; 无共同节点时原样返回.
+
+    max_len: 子代长度上限 (调用方传当前最优序列的长度). 超过上限时从尾部
+    截断, 保证子代不超过当前最优长度."""
+    common_nodes = set(parent1) & set(parent2)
+    if not common_nodes:
+        return parent1, parent2
+    crossover_node = random.choice(sorted(common_nodes))
+    idx1 = parent1.index(crossover_node)
+    idx2 = parent2.index(crossover_node)
+    child1 = parent1[:idx1] + parent2[idx2:]
+    child2 = parent2[:idx2] + parent1[idx1:]
+    if max_len:
+        child1 = child1[:max_len]
+        child2 = child2[:max_len]
+    return child1, child2
+
+
+def _ga_mutate(path, mutation_rate, nodes, graph, max_seq_len):
+    """变异: 混合图扩展/追加/删除/替换/交换/截断, 每次施加 1~2 个操作.
+
+    不把重复 pass 去掉: 部分项目的最优序列本身就是"同一段 pass 反复执行"
+    (如 lwip/jikespg), 强制去重会让这类序列在搜索中无法表示. 序列长度由
+    max_seq_len 兜住, 防止无上限增长."""
+    def random_node():
+        return random.choice(sorted(set(nodes)))
+
+    path = list(path)
+    if random.random() >= mutation_rate:
+        return path
+    ops = ['extend', 'append', 'delete', 'replace', 'swap', 'truncate']
+    weights = [4, 2, 2, 2, 1, 1]
+    for _ in range(1 if random.random() < 0.7 else 2):
+        op = random.choices(ops, weights=weights, k=1)[0]
+        if op == 'extend':
+            # 沿协同对图把某个位置之后的尾巴换成随机游走 (原变异逻辑)
+            points = [i for i, node in enumerate(path) if graph.get(node)]
+            if points:
+                point = random.choice(points)
+                mutated = path[:point + 1]
+                current = path[point]
+                next_node = random.choice(graph[current])
+                if next_node not in mutated and len(mutated) < max_seq_len:
+                    mutated.append(next_node)
+                    current = next_node
+                    while graph.get(current) and len(mutated) < max_seq_len:
+                        next_node = random.choice(graph[current])
+                        if next_node in mutated:
+                            break
+                        mutated.append(next_node)
+                        current = next_node
+                path = mutated
+        elif op == 'append':
+            if len(path) < max_seq_len:
+                path.append(random_node())
+        elif op == 'delete':
+            if len(path) > 1:
+                del path[random.randrange(len(path))]
+        elif op == 'replace':
+            if path:
+                path[random.randrange(len(path))] = random_node()
+        elif op == 'swap':
+            if len(path) > 1:
+                i = random.randrange(len(path) - 1)
+                path[i], path[i + 1] = path[i + 1], path[i]
+        elif op == 'truncate':
+            if len(path) > 1:
+                path = path[:random.randrange(1, len(path))]
+    return path
 
 
 def _compute_baseline(ll_code, llvm_tools_path, opt_level, count_mode,
@@ -30,7 +108,7 @@ def _compute_baseline(ll_code, llvm_tools_path, opt_level, count_mode,
 
 def _ga_search(graph, nodes, fitness_function, population_size=100, generations=10,
                mutation_rate=0.5, selection_rate=0.1, max_length=2, seed_paths=None,
-               failure_sink=None, prune_callback=None):
+               failure_sink=None, prune_callback=None, max_seq_len=GA_MAX_SEQ_LEN):
     """遗传算法搜索最优 pass 序列 (单文件与项目两种模式共用).
 
     fitness_function(path) 返回 (得分, 路径); 本函数返回 (最优得分, 最优路径).
@@ -40,9 +118,8 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
     下标) 追加进来; 每代适应度评估后检查新观测并交给 prune_callback 处理.
     prune_callback: 可选, 函数 (新失败观测, 当前图, 当前节点集) -> (新图, 新
     节点集); 返回的图与当前不同 (剔除了崩溃 pass) 时重建种群并在干净图上重新
-    开始代数计数; 两个参数成对使用, 实现搜索中途的崩溃 pass 剔除."""
-    import random
-
+    开始代数计数; 两个参数成对使用, 实现搜索中途的崩溃 pass 剔除.
+    max_seq_len: 交叉与变异产生的序列长度上限 (默认 GA_MAX_SEQ_LEN=60)."""
     def rate_text(score):
         # 硬约束适应度下不可行个体得分为 -inf, 进度输出单独标注为"不可行"
         return '不可行' if score == float('-inf') else f'{score * 100:.2f}%'
@@ -90,22 +167,9 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
         selected = fitness_scores[:int(len(fitness_scores) * rate)]
         return [path for _, path in selected]
 
-    # 交叉
-    def crossover(parent1, parent2):
-        common_nodes = set(parent1) & set(parent2)
-        if not common_nodes:
-            return parent1, parent2
-
-        common_nodes = sorted(common_nodes)
-        crossover_node = random.choice(list(common_nodes))
-        idx1 = parent1.index(crossover_node)
-        idx2 = parent2.index(crossover_node)
-
-        child1 = parent1[:idx1] + parent2[idx2:]
-        child2 = parent2[:idx2] + parent1[idx1:]
-
-        return child1, child2
-
+    # 交叉与变异由模块级 _ga_crossover/_ga_mutate 实现 (便于单测): 交叉子代
+    # 长度上限取当前最优序列长度 (不少于初始种群长度), 变异阶段允许序列内
+    # 重复同一个 pass, 两者的结果都不超过 max_seq_len
     def find_parents_with_common_nodes(selected):
         attempts = 0
         while attempts < 10:
@@ -114,30 +178,6 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
                 return parent1, parent2
             attempts += 1
         return selected[0], selected[1]
-
-    # 变异
-    def mutate(path, mutation_rate):
-        if random.random() < mutation_rate:
-            mutation_points = [i for i, node in enumerate(path) if len(graph[node]) > 1]
-            if mutation_points:
-                mutation_point = random.choice(mutation_points)
-                current = path[mutation_point]
-                next_node = random.choice(graph[current])
-                mutated_path = path[:mutation_point + 1]
-                mutated_path.append(next_node)
-                current = next_node
-
-                while current in graph and graph[current]:
-                    next_nodes = graph[current]
-                    next_node = random.choice(next_nodes)
-                    if next_node not in mutated_path:
-                        mutated_path.append(next_node)
-                        current = next_node
-                    else:
-                        break
-
-                path = mutated_path
-        return path
 
     # 遗传算法主循环
     random.seed(1234)  # 固定随机种子: 同图同参数下多次搜索结果一致
@@ -173,12 +213,15 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
                     print('崩溃 pass 已从搜索图剔除, 在干净图上重新开始搜索.')
                     continue
         selected = selection(fitness_scores, selection_rate)
+        # 交叉子代长度上限取当前最优序列长度 (不少于初始种群长度): 防止
+        # "更长→略优→被选中→交叉更长" 的棘轮效应
+        crossover_max_len = max(len(fitness_scores[0][1]), max_length)
         next_population = []
         while len(next_population) < population_size:
             parent1, parent2 = find_parents_with_common_nodes(selected)
-            child1, child2 = crossover(parent1, parent2)
-            next_population.append(mutate(child1, mutation_rate))
-            next_population.append(mutate(child2, mutation_rate))
+            child1, child2 = _ga_crossover(parent1, parent2, max_len=crossover_max_len)
+            next_population.append(_ga_mutate(child1, mutation_rate, nodes, graph, max_seq_len))
+            next_population.append(_ga_mutate(child2, mutation_rate, nodes, graph, max_seq_len))
         population = (next_population[:population_size - len(seed_paths)] + list(seed_paths)
                       if seed_paths else next_population)
         generation += 1
@@ -197,7 +240,7 @@ def _merge_nodes(nodes, extra_nodes):
     return set(nodes) | {n for n in extra_nodes if n}
 
 
-def LeverageSyner_GA_codesize_file(edges, ll_code, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_src=None, baseline_tools_path=None, extra_nodes=None):
+def LeverageSyner_GA_codesize_file(edges, ll_code, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_src=None, baseline_tools_path=None, extra_nodes=None, max_seq_len=GA_MAX_SEQ_LEN):
         # 基线: C 输入(obj-size 计数)时直接用 clang -O<level> -c 编译源码统计 .o,
         # 否则按用户指定的优化等级(opt_level, 默认Oz)优化 O0 级 IR 后计数/测大小;
         # 基线计算用 baseline_tools_path (缺省同优化工具链), 序列评分用 llvm_tools_path
@@ -238,7 +281,8 @@ def LeverageSyner_GA_codesize_file(edges, ll_code, llvm_tools_path, opt_level='O
         best_cost, best_path = _ga_search(graph, nodes, fitness_function,
                                           population_size=POPULATION_SIZE, generations=GENERATIONS,
                                           mutation_rate=MUTATION_RATE, selection_rate=SELECTION_RATE,
-                                          max_length=max_path_length)
+                                          max_length=max_path_length,
+                                          max_seq_len=max_seq_len)
         # 仅在输出时加非负约束: 最优得分为负时, 负值与对应路径没有意义,
         # 按无收益输出空路径与0分; 不改变适应度计算与选择过程
         if best_cost < 0:
@@ -305,7 +349,7 @@ def _graph_without(graph, nodes, excluded):
     return clean_graph, clean_nodes
 
 
-def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_srcs=None, baseline_tools_path=None, extra_nodes=None):
+def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_level='Oz', count_mode='auto', max_path_length=2, baseline_srcs=None, baseline_tools_path=None, extra_nodes=None, max_seq_len=GA_MAX_SEQ_LEN):
     """为项目(全部输入文件)寻找一条公共的最优 pass 序列 (聚合适应度 GA).
 
     file_codes: [(文件名, .ll 源码), ...];
@@ -438,6 +482,7 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
                                       population_size=POPULATION_SIZE, generations=GENERATIONS,
                                       mutation_rate=MUTATION_RATE, selection_rate=SELECTION_RATE,
                                       max_length=max_path_length,
+                                      max_seq_len=max_seq_len,
                                       failure_sink=failure_sink,
                                       prune_callback=prune_crashing_passes)
     # 最优序列若在个别文件上 opt 失败, 真实编译阶段只能对这些文件回退直通编译,
@@ -467,7 +512,8 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
             hard_cost, hard_path = _ga_search(search_graph, search_nodes, feasible_fitness,
                                               population_size=POPULATION_SIZE, generations=GENERATIONS,
                                               mutation_rate=MUTATION_RATE, selection_rate=SELECTION_RATE,
-                                              max_length=max_path_length, seed_paths=[()])
+                                              max_length=max_path_length, seed_paths=[()],
+                                              max_seq_len=max_seq_len)
         if hard_cost == float('-inf'):
             print('未找到对所有文件都可用的序列, 保持原最优序列 (失败文件按无收益计分).')
         else:
