@@ -227,6 +227,21 @@ def merge_clang_flags(auto_flags=None, c_flags=None, sysroot=None):
     return ' '.join(parts) or None
 
 
+def cleanup_ir_cache(cache_dir):
+    '''清理 C→IR 临时缓存目录; RUYITUNER_KEEP_IR=1 时保留.
+
+    保留模式下不删除任何文件, 并把目录路径打印出来 (通常是在排查某个候选序列
+    或某个文件编译失败时使用, 需要事后查看中间 IR); 编译失败提前退出时同样
+    遵循该开关, 否则最需要 IR 的场景反而拿不到文件.'''
+    if not cache_dir:
+        return
+    if os.environ.get('RUYITUNER_KEEP_IR') == '1':
+        print(f'[ruyituner] RUYITUNER_KEEP_IR=1, 保留 IR 缓存目录: {cache_dir}')
+        return
+    shutil.rmtree(cache_dir, ignore_errors=True)
+    print(f'[ruyituner] 已清理 IR 缓存目录: {cache_dir}')
+
+
 def build_train_cmd(args, dataset, project_name):
     """根据命令行参数构造 train.py 的命令."""
     cmd = [sys.executable, TRAIN_SCRIPT,
@@ -860,11 +875,11 @@ def main():
         if failed:
             # 任一源文件编译失败即终止整个流程, 失败详情已由 compile_c_dataset_to_ir 打印
             print('[ruyituner] C→IR 转换存在编译失败的文件, 终止.')
-            shutil.rmtree(cache_dir, ignore_errors=True)
+            cleanup_ir_cache(cache_dir)
             sys.exit(1)
         if ok == 0:
             print('[ruyituner] 未能从任何 .c/.i 文件生成 .ll, 终止.')
-            shutil.rmtree(cache_dir, ignore_errors=True)
+            cleanup_ir_cache(cache_dir)
             sys.exit(1)
         dataset = cache_dir
     else:
@@ -968,8 +983,7 @@ def main():
         print('[ruyituner] 全部完成.')
     finally:
         if cache_dir is not None:
-            shutil.rmtree(cache_dir, ignore_errors=True)
-            print(f'[ruyituner] 已清理 IR 缓存目录: {cache_dir}')
+            cleanup_ir_cache(cache_dir)
 
 
 if __name__ == '__main__':

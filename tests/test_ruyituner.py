@@ -778,6 +778,40 @@ class TrainOutputDirTest(unittest.TestCase):
                               if n.endswith('_EnumeratedPairs.csv')]), 1)
 
 
+class IrCacheCleanupTest(unittest.TestCase):
+    """cleanup_ir_cache: RUYITUNER_KEEP_IR=1 时保留 C→IR 缓存目录."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix='ruyituner_ircache_')
+        self.cache = os.path.join(self.tmpdir, 'ir_cache')
+        os.makedirs(self.cache)
+        with open(os.path.join(self.cache, 'a.ll'), 'w', encoding='utf-8') as fh:
+            fh.write(_GOOD_IR)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_removes_cache_by_default(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('RUYITUNER_KEEP_IR', None)
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                rt.cleanup_ir_cache(self.cache)
+        self.assertFalse(os.path.isdir(self.cache))
+        self.assertIn('已清理 IR 缓存目录', buf.getvalue())
+
+    def test_keep_ir_keeps_cache(self):
+        with mock.patch.dict(os.environ, {'RUYITUNER_KEEP_IR': '1'}):
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                rt.cleanup_ir_cache(self.cache)
+        self.assertTrue(os.path.isfile(os.path.join(self.cache, 'a.ll')))
+        self.assertIn('保留 IR 缓存目录', buf.getvalue())
+
+    def test_none_cache_is_noop(self):
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rt.cleanup_ir_cache(None)
+        self.assertEqual(buf.getvalue(), '')
+
+
 class TextCountTest(unittest.TestCase):
     """get_inst_count(text): 按缩进统计指令行, 空模块为 0."""
 
