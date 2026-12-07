@@ -1,3 +1,4 @@
+import os
 import random
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -7,6 +8,157 @@ from utils.common import get_c_object_size, get_instrcount
 # "更长→略优→被选中→交叉更长"会形成棘轮, 序列一路涨到几百个 pass, 而每代要
 # 评 100 个个体, 评分成本随长度近似线性上升. 变异也只在此长度内追加
 GA_MAX_SEQ_LEN = 60
+
+
+def _env_int(name, default):
+    '''读取整型环境变量; 缺失或非法时返回默认值 (便于批量跑批时调参).'''
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+# ---- GA 超参: 环境变量可覆盖, 不必改代码即可调参 ----
+# 种群规模与迭代代数 (RUYITUNER_GA_POPULATION / RUYITUNER_GA_GENERATIONS)
+POPULATION_SIZE = _env_int('RUYITUNER_GA_POPULATION', 100)
+GENERATIONS = _env_int('RUYITUNER_GA_GENERATIONS', 10)
+# 变异概率与每代保留的父代比例 (选择率): 改动会影响搜索轨迹, 一般不需要调,
+# 保留常量形式
+MUTATION_RATE = 0.5
+SELECTION_RATE = 0.1
+
+# 文件抽样评分: 项目文件数超过该值时只在代表性文件上评分, 最终结果仍在全部
+# 文件上精确重算 (0 表示始终用全部文件评分, RUYITUNER_GA_SAMPLE_FILES 可覆盖).
+# 大项目文件数上百, 每个个体都要在上百个文件上跑 opt, 不做抽样 GA 开销无法接受
+GA_SEARCH_FILES = _env_int('RUYITUNER_GA_SAMPLE_FILES', 24)
+
+# 跳变复核: 抽样口径下某候选比抽样历史最优高出该阈值时, 立即在全部文件上复核
+# 一次 (抽样偏差会把"假最优"的领先幅度压得不可靠, 只按幅度判断会漏判);
+# RUYITUNER_GA_JUMP_REVIEW=0 关闭, 复核次数上限见 GA_JUMP_REVIEW_MAX
+GA_JUMP_REVIEW_DELTA = 0.05
+GA_JUMP_REVIEW_MAX = _env_int('RUYITUNER_GA_JUMP_REVIEW_MAX', 5)
+
+# GA 之后的贪心局部搜索轮数 (0 关闭; RUYITUNER_GA_POLISH_ROUNDS 可覆盖),
+# 以及全文件硬约束重搜之后的复核轮数 (全文件评分更贵, 默认少两轮)
+GA_POLISH_ROUNDS = _env_int('RUYITUNER_GA_POLISH_ROUNDS', 3)
+GA_FULL_POLISH_ROUNDS = _env_int('RUYITUNER_GA_FULL_POLISH_ROUNDS', 2)
+
+
+def _ga_rate_text(score):
+    '''缩减率/得分的展示文本: 硬约束下的不可行个体 (得分 -inf) 单独标注.'''
+    return '不可行' if score == float('-inf') else f'{score * 100:.2f}%'
+
+
+def _ga_jump_review(fitness_scores, ref_score, delta, review, state, force=False):
+    '''抽样评分的历史最优被"跳变"超越时, 立刻在全文件上复核该候选.
+
+    fitness_scores: 本代降序的 [(抽样得分, 路径), ...];
+    ref_score: 抽样口径的历史最优, None 表示还没有历史最优 —— 此时以 0 为
+    参考, 只要收益超过阈值就复核一次, 用复核结果为后续各代建立参考;
+    review: callable(path) -> 全文件复核得分;
+    state: dict, 跨代保存 {'ref', 'reviews', 'cache'}, 保证同一序列只复核一次、
+    整轮复核次数有上限;
+    force: 不比较阈值, 直接复核当前最优 (第一代用) —— 次搜索的方向由第一代
+    最优定下, 先复核它一次再用幅度规则追踪后续各代.
+
+    复核得分取 min(抽样得分, 复核得分): 抽样估值偏高时按复核结果压低 (退化解
+    不再被判为最优), 偏低时保留抽样估值 (不因抽样低估而奖励该候选).
+    返回 (复核后重新排序的 fitness_scores, state).'''
+    if not fitness_scores:
+        return fitness_scores, state
+    score, path = fitness_scores[0]
+    if score == float('-inf'):
+        return fitness_scores, state
+    base = ref_score if ref_score is not None else 0.0
+    if not force and not score - base > delta:
+        return fitness_scores, state
+    cache = state.setdefault('cache', {})
+    key = tuple(path)
+    if key in cache:
+        full = cache[key]
+    elif state.get('reviews', 0) >= GA_JUMP_REVIEW_MAX:
+        return fitness_scores, state
+    else:
+        full = review(list(path))
+        cache[key] = full
+        state['reviews'] = state.get('reviews', 0) + 1
+        base_text = _ga_rate_text(base) if ref_score is not None else '无历史最优'
+        print(f"GA 跳变复核 ({state['reviews']}/{GA_JUMP_REVIEW_MAX}): 抽样 "
+              f'{_ga_rate_text(score)} 比历史最优 {base_text} 高出 '
+              f'{(score - base) * 100:.2f}pp, 全文件复核为 '
+              f'{_ga_rate_text(full)}.')
+    if full < score:
+        # 同一序列可能在种群中出现多次 (初始种子与随机个体重复), 逐条按复核
+        # 结果压低, 否则没被替换的那一份仍会以虚高的抽样得分占据第一名
+        reviewed = [((min(s, full) if tuple(p) == key else s), p)
+                    for s, p in fitness_scores]
+        reviewed.sort(key=lambda x: x[0], reverse=True)
+        return reviewed, state
+    return fitness_scores, state
+
+
+def _ga_local_search(best_score, best_path, fitness_function, nodes, graph=None,
+                     max_seq_len=GA_MAX_SEQ_LEN, max_rounds=3, sample_size=32,
+                     priority_nodes=None, score_note=''):
+    '''GA 结束后的贪心局部搜索 (爬山).
+
+    每轮同时构造三类邻域候选 (删除单个 pass、末尾追加一个尚未使用的 pass、
+    交换相邻两个 pass), 并行评估后取其中最优的改进; 无改进或达到轮数上限时
+    停止. 与 GA 共用同一适应度函数 (及其缓存), 额外开销仅为邻域评估次数.
+    priority_nodes 为单 pass 排名 (靠前的优先尝试追加), score_note 追加在每轮
+    输出末尾的评分口径标注.'''
+    path = list(best_path)
+    best = (best_score, path)
+    node_list = sorted(set(nodes))
+    for round_index in range(max_rounds):
+        candidates = []
+        seen = set()
+
+        def _add(cand):
+            # 不同位置的删除/交换可能得到同一条序列, 去重后少跑重复评估
+            key = tuple(cand)
+            if key not in seen:
+                seen.add(key)
+                candidates.append(cand)
+
+        # 删除: 逐位置尝试去掉一个 pass
+        for i in range(len(path)):
+            _add(path[:i] + path[i + 1:])
+        # 追加: 图中末节点的后继优先, 单 pass 排名靠前的优先, 其余随机抽样
+        if len(path) < max_seq_len:
+            present = set(path)
+            append_nodes = []
+            if graph is not None and path and path[-1] in graph:
+                append_nodes += [n for n in graph[path[-1]] if n not in present]
+            priority = [n for n in (priority_nodes or []) if n not in present
+                        and n not in append_nodes]
+            append_nodes += priority[:sample_size]
+            rest = [n for n in node_list if n not in present
+                    and n not in append_nodes]
+            random.shuffle(rest)
+            append_nodes += rest[:sample_size]
+            for node in append_nodes:
+                _add(path + [node])
+        # 交换: 相邻两个 pass 对调, 微调顺序
+        for i in range(len(path) - 1):
+            if path[i] == path[i + 1]:
+                continue
+            cand = list(path)
+            cand[i], cand[i + 1] = cand[i + 1], cand[i]
+            _add(cand)
+        improved = False
+        if candidates:
+            with ThreadPoolExecutor() as ex:
+                for score, cand in ex.map(fitness_function, candidates):
+                    if score > best[0]:
+                        best = (score, cand)
+                        improved = True
+        path = list(best[1])
+        print(f'GA 局部搜索第 {round_index + 1} 轮: 最优缩减率 '
+              f'{_ga_rate_text(best[0])}{score_note}')
+        if not improved:
+            break
+    return best
 
 
 def _ga_crossover(parent1, parent2, max_len=None):
@@ -106,13 +258,16 @@ def _compute_baseline(ll_code, llvm_tools_path, opt_level, count_mode,
     return get_instrcount(ll_code, [f'-{opt_level}'], tools_path=base_tools, count_mode=count_mode)
 
 
-def _ga_search(graph, nodes, fitness_function, population_size=100, generations=10,
-               mutation_rate=0.5, selection_rate=0.1, max_length=2, seed_paths=None,
-               failure_sink=None, prune_callback=None, max_seq_len=GA_MAX_SEQ_LEN,
-               init_paths=None):
+def _ga_search(graph, nodes, fitness_function, population_size=None, generations=None,
+               mutation_rate=MUTATION_RATE, selection_rate=SELECTION_RATE,
+               max_length=2, seed_paths=None, failure_sink=None,
+               prune_callback=None, max_seq_len=GA_MAX_SEQ_LEN, init_paths=None,
+               jump_review=None, jump_ref_score=None,
+               jump_delta=GA_JUMP_REVIEW_DELTA, score_note=''):
     """遗传算法搜索最优 pass 序列 (单文件与项目两种模式共用).
 
     fitness_function(path) 返回 (得分, 路径); 本函数返回 (最优得分, 最优路径).
+    population_size/generations 缺省取模块常量 (可由环境变量覆盖).
     seed_paths: 可选, 每代固定保留在种群中的种子序列 (项目模式硬约束重搜时用
     空序列兜底, 保证种群中始终至少有一个已知可用个体); 不传时行为不变.
     failure_sink: 可选, 共享列表, 适应度函数把 opt 失败观测 (路径, 失败文件
@@ -122,10 +277,18 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
     开始代数计数; 两个参数成对使用, 实现搜索中途的崩溃 pass 剔除.
     max_seq_len: 交叉与变异产生的序列长度上限 (默认 GA_MAX_SEQ_LEN=60).
     init_paths: 可选, 初始种群中直接放入的种子序列 (如单 pass 排名种子与已有
-    序列), 只参与第一代进化; 与每代固定保留的 seed_paths 不同."""
-    def rate_text(score):
-        # 硬约束适应度下不可行个体得分为 -inf, 进度输出单独标注为"不可行"
-        return '不可行' if score == float('-inf') else f'{score * 100:.2f}%'
+    序列), 只参与第一代进化; 与每代固定保留的 seed_paths 不同.
+    jump_review: 可选, callable(path) -> 全文件复核得分; 抽样评分口径下某候选
+    比历史最优高出 jump_delta 时立即复检它 (见 _ga_jump_review), 第一代强制
+    复核一次; jump_ref_score 为抽样口径的历史最优起点 (通常是热身种子的得分).
+    score_note: 追加在每代进度行末尾的评分口径标注 (如抽样文件数)."""
+    if population_size is None:
+        population_size = POPULATION_SIZE
+    if generations is None:
+        generations = GENERATIONS
+    # 种群至少 2 个个体: 环境变量把规模调得极小时交叉阶段仍需要两个父代
+    population_size = max(2, population_size)
+    rate_text = _ga_rate_text
 
     # 初始种群生成
     def generate_population(graph, nodes, size, max_length):
@@ -167,8 +330,10 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
 
     # 选择
     def selection(fitness_scores, rate):
-        selected = fitness_scores[:int(len(fitness_scores) * rate)]
-        return [path for _, path in selected]
+        # 至少保留 2 个父代: 种群规模小或选择率低时 int(len*rate) 会算出 0/1,
+        # 交叉阶段 random.sample 会直接报 "Sample larger than population"
+        keep = max(2, min(len(fitness_scores), int(len(fitness_scores) * rate)))
+        return [path for _, path in fitness_scores[:keep]]
 
     # 交叉与变异由模块级 _ga_crossover/_ga_mutate 实现 (便于单测): 交叉子代
     # 长度上限取当前最优序列长度 (不少于初始种群长度), 变异阶段允许序列内
@@ -196,9 +361,26 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
     print(f'GA 搜索开始: 种群 {population_size}, 代数 {generations}.')
     fail_cursor = 0
     generation = 0
+    # 全程记录历史最优: 只返回最后一代最优时, 进化中丢失的更好个体就白丢了
+    best_score, best_path = float('-inf'), []
+    # 跳变复核状态: ref 在每代评估后更新为抽样口径的历史最优
+    jump_state = {'ref': jump_ref_score, 'reviews': 0, 'cache': {}}
     while generation < generations:
         fitness_scores = calculate_fitness(population)
-        print(f'GA 第 {generation + 1}/{generations} 代: 当前最优缩减率 {rate_text(fitness_scores[0][0])}')
+        # 抽样评分跳变复核: 比历史最优高出阈值的候选立即在全文件上复核, 复核
+        # 结果直接参与本代的精英保留与父代选择
+        if jump_review is not None:
+            fitness_scores, jump_state = _ga_jump_review(
+                fitness_scores, jump_state.get('ref'), jump_delta, jump_review,
+                jump_state, force=(generation == 0))
+        current_score, current_path = fitness_scores[0]
+        if current_score > best_score:
+            best_score, best_path = current_score, list(current_path)
+        if jump_review is not None and best_score != float('-inf'):
+            jump_state['ref'] = best_score
+        print(f'GA 第 {generation + 1}/{generations} 代: 当前最优缩减率 '
+              f'{rate_text(current_score)} (历史最优 {rate_text(best_score)})'
+              f'{score_note}')
         # 每代评估后检查新的 opt 失败观测: 定位元凶并剔除; 图确有变化时在干净图
         # 上重建种群、代数从头计数, 使剔除后的搜索预算不被含元凶的旧个体浪费
         if failure_sink is not None and prune_callback is not None:
@@ -237,8 +419,16 @@ def _ga_search(graph, nodes, fitness_function, population_size=100, generations=
                       if seed_paths else next_population)
         generation += 1
     final_fitness_scores = calculate_fitness(population)
-    print(f'GA 搜索完成: 最优缩减率 {rate_text(final_fitness_scores[0][0])}')
-    return final_fitness_scores[0][0], final_fitness_scores[0][1]
+    # 收尾评估同样过一道跳变复核: 否则末代新出现的退化候选会被当成最优返回
+    if jump_review is not None:
+        final_fitness_scores, jump_state = _ga_jump_review(
+            final_fitness_scores, jump_state.get('ref'), jump_delta, jump_review,
+            jump_state)
+    for score, path in final_fitness_scores:
+        if score > best_score:
+            best_score, best_path = score, list(path)
+    print(f'GA 搜索完成: 最优缩减率 {rate_text(best_score)}{score_note}')
+    return best_score, best_path
 
 
 def _merge_nodes(nodes, extra_nodes):
@@ -339,11 +529,7 @@ def LeverageSyner_GA_codesize_file(edges, ll_code, llvm_tools_path, opt_level='O
         # 搜索空间扩展: 并入完整 pass 列表与 default<Ox> 整条管线 (孤立节点)
         nodes = _merge_nodes(nodes, extra_nodes)
 
-        # 遗传算法参数
-        POPULATION_SIZE = 100
-        GENERATIONS = 10
-        MUTATION_RATE = 0.5
-        SELECTION_RATE = 0.1
+        # 遗传算法参数取自模块级超参 (环境变量可覆盖)
         # 序列最大长度由 max_path_length 参数控制 (默认 2)
 
         # 单文件适应度: 相对指定优化等级基线的缩减比例
@@ -436,6 +622,14 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
     适应度 = (Σ基线 - Σ优化后) / Σ基线, 即按文件大小加权的整体缩减率,
     与调用方的汇总口径一致; 序列在个别文件上 opt 失败时回退原始 IR 计数
     (视为无收益, 自然被惩罚);
+    文件数超过 GA_SEARCH_FILES (默认 24, 环境变量 RUYITUNER_GA_SAMPLE_FILES
+    可覆盖, 0 表示不抽样) 时只在代表性文件上分代评分: 按大小取最大的一半 +
+    随机抽样一半, 最终结果在全部文件上精确重算; 抽样口径下候选比抽样历史最优
+    高出 GA_JUMP_REVIEW_DELTA 时立即全文件复核 (RUYITUNER_GA_JUMP_REVIEW=0
+    可关闭), 避免抽样噪声把假最优定成搜索方向;
+    GA 结束后再用贪心局部搜索 (删除/追加/交换) 爬山若干轮
+    (RUYITUNER_GA_POLISH_ROUNDS, 0 关闭), 硬约束重搜后再爬山
+    GA_FULL_POLISH_ROUNDS 轮;
     搜索中途一旦出现 opt 失败观测, 立即定位单独运行即失败的元凶 pass 并从搜索
     图中剔除, 在干净图上重建种群继续搜索 (把原"最优序列失败才剔除"的操作前移);
     若最优序列仍在个别文件上 opt 失败 (组合性崩溃, 真实编译阶段会回退直通编译,
@@ -480,11 +674,7 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
     # 搜索空间扩展: 并入完整 pass 列表与 default<Ox> 整条管线 (孤立节点)
     nodes = _merge_nodes(nodes, extra_nodes)
 
-    # 遗传算法参数 (与单文件模式一致)
-    POPULATION_SIZE = 100
-    GENERATIONS = 10
-    MUTATION_RATE = 0.5
-    SELECTION_RATE = 0.1
+    # 遗传算法参数取自模块级超参 (环境变量可覆盖, 两个模式一致)
     # 序列最大长度由 max_path_length 参数控制 (默认 2)
 
     # (文件下标, 序列) -> (优化后大小, opt 管线是否成功) 的缓存: 不同个体/代数
@@ -512,8 +702,37 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
     failure_sink = []
     seen_failures = set()
 
-    # 聚合适应度: 全项目整体缩减率, 允许个别文件为负 (拖累其他文件的序列被自然
-    # 惩罚); opt 失败文件回退原始 IR 计数, 同时把失败观测记录到 failure_sink
+    # 评分文件抽样: 文件数超过 GA_SEARCH_FILES 时只在代表性文件 (按大小取最大
+    # 的一半 + 随机抽样另一半) 上评分, 分代进化只在这批文件上进行; 最终结果与
+    # 各处"全文件"判断仍在全部文件上精确重算
+    search_indices = list(range(len(codes)))
+    if GA_SEARCH_FILES > 0 and len(codes) > GA_SEARCH_FILES:
+        ranked_by_size = sorted(range(len(codes)), key=lambda i: bases[i], reverse=True)
+        top_count = GA_SEARCH_FILES // 2
+        top_indices = ranked_by_size[:top_count]
+        rest_pool = ranked_by_size[top_count:]
+        random.Random(1234).shuffle(rest_pool)
+        search_indices = sorted(top_indices + rest_pool[:GA_SEARCH_FILES - top_count])
+    sampled = len(search_indices) < len(codes)
+    if sampled:
+        print(f'GA 评分文件抽样: {len(search_indices)} / {len(codes)} 个'
+              f' (最大的 {GA_SEARCH_FILES // 2} 个 + 随机 '
+              f'{len(search_indices) - GA_SEARCH_FILES // 2} 个),'
+              f' 最终结果在全部 {len(codes)} 个文件上精确重算.')
+    search_baseline = sum(bases[i] for i in search_indices)
+    sample_note = f' [抽样 {len(search_indices)}/{len(codes)} 个文件]' if sampled else ''
+
+    def _record_failures(path, bad):
+        '''把 (序列, 失败文件下标) 观测去重后记入共享列表 (供元凶剔除).'''
+        if not bad:
+            return
+        key = (tuple(path), tuple(bad))
+        if key not in seen_failures:
+            seen_failures.add(key)
+            failure_sink.append((tuple(path), bad))
+
+    # 聚合适应度 (全文件): 全项目整体缩减率, 允许个别文件为负 (拖累其他文件的
+    # 序列被自然惩罚); opt 失败文件回退原始 IR 计数, 同时记录失败观测
     def aggregate_fitness(path):
         total_after = 0
         bad = []
@@ -522,12 +741,20 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
             total_after += size
             if not ok:
                 bad.append(index)
-        if bad:
-            key = (tuple(path), tuple(bad))
-            if key not in seen_failures:
-                seen_failures.add(key)
-                failure_sink.append((tuple(path), bad))
+        _record_failures(path, bad)
         return (total_baseline - total_after) / total_baseline, path
+
+    # 抽样适应度: 与聚合适应度同口径, 但只统计抽样文件 (分代进化用, 便宜)
+    def search_fitness(path):
+        total_after = 0
+        bad = []
+        for index in search_indices:
+            size, ok = file_size(index, path)
+            total_after += size
+            if not ok:
+                bad.append(index)
+        _record_failures(path, bad)
+        return (search_baseline - total_after) / search_baseline, path
 
     def prune_crashing_passes(new_failures, current_graph, current_nodes):
         """搜索中途的崩溃 pass 剔除: 从新失败观测定位单独运行即崩溃的元凶.
@@ -580,14 +807,56 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
         print(f'GA 候选 pass: {len(nodes)} 个, 初始种子 {len(initial_seeds)} 个'
               f' (单 pass/组合种子按最大的 {min(4, len(codes))} 个文件评分).')
 
-    best_cost, best_path = _ga_search(graph, nodes, aggregate_fitness,
+    # 跳变复核: 抽样评分口径下, 候选比抽样历史最优高出阈值时立即在全文件上
+    # 复核, 避免抽样噪声把"假最优"定成搜索方向; 未抽样时不需要 (口径一致)
+    jump_review = None
+    jump_ref_score = None
+    if sampled and os.environ.get('RUYITUNER_GA_JUMP_REVIEW', '1') != '0' \
+            and GA_JUMP_REVIEW_MAX > 0:
+        def _full_file_score(path):
+            '''全文件适应度 (含失败观测记录), 供跳变复核使用.'''
+            return aggregate_fitness(path)[0]
+        jump_review = _full_file_score
+        jump_ref_score = warm_best_score
+
+    # 分代进化用抽样适应度 (未抽样时两者等价); 局部搜索与硬约束重搜见下
+    ga_fitness = search_fitness if sampled else aggregate_fitness
+    best_cost, best_path = _ga_search(graph, nodes, ga_fitness,
                                       population_size=POPULATION_SIZE, generations=GENERATIONS,
                                       mutation_rate=MUTATION_RATE, selection_rate=SELECTION_RATE,
                                       max_length=max_path_length,
                                       max_seq_len=max_seq_len,
                                       failure_sink=failure_sink,
                                       prune_callback=prune_crashing_passes,
-                                      init_paths=initial_seeds)
+                                      init_paths=initial_seeds,
+                                      jump_review=jump_review,
+                                      jump_ref_score=jump_ref_score,
+                                      score_note=sample_note)
+    # 抽样口径：爬山是在抽样文件上做的，可能与全文件口径不一致；记下爬山前的
+    # GA 结果，全文件重算后两者取优（避免抽样过拟合把结果带差）
+    pre_polish_path = list(best_path)
+    # GA 之后的贪心局部搜索 (爬山): 清理序列中的冗余 pass、补齐漏掉的 pass;
+    # 与 GA 共用同一适应度与缓存 (抽样口径下也在抽样文件上评估, 控制耗时)
+    if GA_POLISH_ROUNDS > 0 and best_cost != float('-inf'):
+        polish_sample = len(nodes) if not sampled else 32
+        best_cost, best_path = _ga_local_search(
+            best_cost, best_path, ga_fitness, nodes, graph=graph,
+            max_seq_len=max_seq_len, max_rounds=GA_POLISH_ROUNDS,
+            sample_size=polish_sample, priority_nodes=_ranked_nodes,
+            score_note=sample_note)
+    # 抽样口径得分不能与全文件汇总混用: 在全部文件上精确重算一次
+    if sampled and best_cost != float('-inf'):
+        full_cost, _ = aggregate_fitness(best_path)
+        print(f'GA 抽样阶段最优序列在全部 {len(codes)} 个文件上重算: '
+              f'{full_cost * 100:.2f}% (抽样口径 {best_cost * 100:.2f}%).')
+        if list(best_path) != pre_polish_path:
+            # 爬山只在抽样文件上评过, 全文件上不一定更好: 与爬山前的 GA 结果比
+            pre_cost, _ = aggregate_fitness(pre_polish_path)
+            if _is_better_cost(pre_cost, full_cost):
+                print(f'爬山结果在全文件上不如 GA 结果 ({pre_cost * 100:.2f}% > '
+                      f'{full_cost * 100:.2f}%), 采用 GA 结果.')
+                best_path, full_cost = pre_polish_path, pre_cost
+        best_cost = full_cost
     # 最优序列若在个别文件上 opt 失败, 真实编译阶段只能对这些文件回退直通编译,
     # 项目内出现混合编译口径; 此时先定位元凶 pass, 再在剔除元凶的干净图上重搜
     failed_indices = [i for i in range(len(codes)) if not file_size(i, best_path)[1]]
@@ -617,6 +886,13 @@ def LeverageSyner_GA_codesize_project(edges, file_codes, llvm_tools_path, opt_le
                                               mutation_rate=MUTATION_RATE, selection_rate=SELECTION_RATE,
                                               max_length=max_path_length, seed_paths=[()],
                                               max_seq_len=max_seq_len)
+            # 硬约束重搜后再爬山一轮: 全文件可用前提下继续清理冗余 pass
+            if GA_FULL_POLISH_ROUNDS > 0 and hard_cost != float('-inf'):
+                hard_cost, hard_path = _ga_local_search(
+                    hard_cost, hard_path, feasible_fitness, search_nodes,
+                    graph=search_graph, max_seq_len=max_seq_len,
+                    max_rounds=GA_FULL_POLISH_ROUNDS, sample_size=32,
+                    priority_nodes=_ranked_nodes)
         if hard_cost == float('-inf'):
             print('未找到对所有文件都可用的序列, 保持原最优序列 (失败文件按无收益计分).')
         else:

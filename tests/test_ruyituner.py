@@ -438,6 +438,172 @@ class GaOperatorTest(unittest.TestCase):
                              ['a'])
 
 
+class GaTuningEnvTest(unittest.TestCase):
+    """_env_int 与模块级 GA 超参: 环境变量可覆盖、非法值回落默认."""
+
+    def test_env_int_parsing(self):
+        with mock.patch.dict(os.environ, {'X_TEST_INT': '7'}):
+            self.assertEqual(ga._env_int('X_TEST_INT', 3), 7)
+        with mock.patch.dict(os.environ, {'X_TEST_INT': 'bogus'}):
+            self.assertEqual(ga._env_int('X_TEST_INT', 3), 3)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('X_TEST_INT', None)
+            self.assertEqual(ga._env_int('X_TEST_INT', 3), 3)
+
+    def test_tunable_defaults(self):
+        self.assertEqual(ga.POPULATION_SIZE, 100)
+        self.assertEqual(ga.GENERATIONS, 10)
+        self.assertEqual(ga.GA_SEARCH_FILES, 24)
+        self.assertEqual(ga.GA_POLISH_ROUNDS, 3)
+        self.assertEqual(ga.GA_FULL_POLISH_ROUNDS, 2)
+        self.assertEqual(ga.GA_JUMP_REVIEW_MAX, 5)
+        self.assertAlmostEqual(ga.GA_JUMP_REVIEW_DELTA, 0.05)
+
+    def test_rate_text(self):
+        self.assertEqual(ga._ga_rate_text(float('-inf')), '不可行')
+        self.assertEqual(ga._ga_rate_text(0.1234), '12.34%')
+
+
+class GaJumpReviewTest(unittest.TestCase):
+    """_ga_jump_review: 抽样口径的跳变候选在全文件上复核."""
+
+    def setUp(self):
+        self.state = {'ref': 0.10, 'reviews': 0, 'cache': {}}
+
+    def test_below_delta_skips_review(self):
+        scores = [(0.11, ['a'])]
+        with contextlib.redirect_stdout(io.StringIO()):
+            reviewed, state = ga._ga_jump_review(scores, 0.10, 0.05,
+                                                 lambda p: 0.0, self.state)
+        self.assertEqual(reviewed, scores)
+        self.assertEqual(state['reviews'], 0)
+
+    def test_jump_lowers_inflated_sample_score(self):
+        def review(path):
+            self.assertEqual(path, ['best'])
+            return 0.06
+
+        scores = [(0.40, ['best']), (0.30, ['b'])]
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            reviewed, state = ga._ga_jump_review(scores, 0.10, 0.05,
+                                                 review, self.state)
+        self.assertEqual(state['reviews'], 1)
+        # 抽样得分被复核结果压低后重新排序, 虚高的候选不再占第一名
+        self.assertEqual(reviewed[0], (0.30, ['b']))
+        self.assertIn((0.06, ['best']), reviewed)
+        self.assertIn('跳变复核', buf.getvalue())
+
+    def test_keep_sample_score_when_review_is_higher(self):
+        scores = [(0.40, ['best'])]
+        with contextlib.redirect_stdout(io.StringIO()):
+            reviewed, _state = ga._ga_jump_review(scores, 0.10, 0.05,
+                                                  lambda p: 0.50, self.state)
+        self.assertEqual(reviewed, scores)
+
+    def test_force_reviews_without_history(self):
+        state = {'ref': None, 'reviews': 0, 'cache': {}}
+        scores = [(0.01, ['a'])]
+        with contextlib.redirect_stdout(io.StringIO()):
+            _reviewed, state = ga._ga_jump_review(scores, None, 0.05,
+                                                  lambda p: 0.01, state, force=True)
+        self.assertEqual(state['reviews'], 1)
+
+    def test_same_path_reviewed_once_and_cap_respected(self):
+        calls = []
+
+        def review(path):
+            calls.append(tuple(path))
+            return 0.0
+
+        scores = [(0.40, ['best'])]
+        with contextlib.redirect_stdout(io.StringIO()):
+            ga._ga_jump_review(scores, 0.0, 0.05, review, self.state)
+            # 同一序列再出现时直接用缓存的分支 (不再打印/复核)
+            ga._ga_jump_review([(0.40, ['best'])], 0.0, 0.05, review, self.state)
+        self.assertEqual(calls, [('best',)])
+
+        capped = {'ref': 0.0, 'reviews': ga.GA_JUMP_REVIEW_MAX, 'cache': {}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            reviewed, state = ga._ga_jump_review([(0.40, ['new'])], 0.0, 0.05,
+                                                 review, capped)
+        self.assertEqual(state['reviews'], ga.GA_JUMP_REVIEW_MAX)
+        self.assertEqual(reviewed[0][0], 0.40)
+
+
+class GaLocalSearchTest(unittest.TestCase):
+    """_ga_local_search: 删除/追加/交换三类邻域的贪心爬山."""
+
+    @staticmethod
+    def _fitness(table):
+        def fitness(path):
+            key = tuple(path)
+            return table.get(key, 0.0), list(path)
+        return fitness
+
+    def test_deletes_redundant_pass(self):
+        table = {('a', 'b'): 0.10, ('a',): 0.20}
+        with contextlib.redirect_stdout(io.StringIO()):
+            score, path = ga._ga_local_search(0.10, ['a', 'b'],
+                                              self._fitness(table), {'a', 'b'},
+                                              max_rounds=2)
+        self.assertAlmostEqual(score, 0.20)
+        self.assertEqual(path, ['a'])
+
+    def test_appends_better_priority_node(self):
+        table = {('a',): 0.10, ('a', 'x'): 0.30}
+        with contextlib.redirect_stdout(io.StringIO()):
+            score, path = ga._ga_local_search(0.10, ['a'],
+                                              self._fitness(table), {'a', 'x'},
+                                              max_rounds=1,
+                                              priority_nodes=['x'],
+                                              sample_size=1)
+        self.assertAlmostEqual(score, 0.30)
+        self.assertEqual(path, ['a', 'x'])
+
+    def test_swaps_adjacent_passes(self):
+        table = {('a', 'b'): 0.10, ('b', 'a'): 0.40}
+        with contextlib.redirect_stdout(io.StringIO()):
+            score, path = ga._ga_local_search(0.10, ['a', 'b'],
+                                              self._fitness(table), {'a', 'b'},
+                                              max_rounds=1)
+        self.assertAlmostEqual(score, 0.40)
+        self.assertEqual(path, ['b', 'a'])
+
+    def test_stops_when_no_improvement(self):
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            score, path = ga._ga_local_search(0.5, ['a'], self._fitness({}),
+                                              {'a'}, max_rounds=5)
+        self.assertEqual((score, path), (0.5, ['a']))
+        # 第一轮没有改进即提前结束, 不会跑满 5 轮
+        self.assertEqual(buf.getvalue().count('局部搜索第'), 1)
+
+    def test_append_respects_max_seq_len(self):
+        table = {('a',): 0.1, ('a', 'x'): 0.3}
+        with contextlib.redirect_stdout(io.StringIO()):
+            score, path = ga._ga_local_search(0.1, ['a'], self._fitness(table),
+                                              {'a', 'x'}, max_rounds=1,
+                                              max_seq_len=1)
+        self.assertEqual((score, path), (0.1, ['a']))
+
+
+class GaSearchSmallPopulationTest(unittest.TestCase):
+    """_ga_search: 极小种群/代数下不崩溃 (环境变量调参时的边界)."""
+
+    def test_tiny_population_returns_best(self):
+        graph = defaultdict(list)
+        graph['a'].append('b')
+
+        def fitness(path):
+            return (1.0 if path == ['a'] else 0.5), list(path)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            score, path = ga._ga_search(graph, {'a', 'b'}, fitness,
+                                        population_size=1, generations=1,
+                                        max_length=1, max_seq_len=2)
+        self.assertGreaterEqual(score, 0.5)
+        self.assertIn(path, (['a'], ['b']))
+
+
 class WarmSequenceTest(unittest.TestCase):
     """GA._is_better_cost / _prefer_warm_sequence: 与已有序列比优."""
 
