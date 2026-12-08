@@ -6,3 +6,6 @@ __pycache__/
 
 # Generated outputs
 output/*
+
+# Editor settings
+.vscode/

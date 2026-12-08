@@ -1,0 +1,32 @@
+{
+  "project_name": "cg_compiler_opensrc_aarch64",
+  "path": [
+    "module(constmerge)",
+    "module(function-merging)",
+    "module(attributor-light)",
+    "module(function-merging)",
+    "function(early-cse)",
+    "function(chr)",
+    "default<O3>",
+    "function(gvn-sink)",
+    "module(attributor)",
+    "function(gvn-hoist)",
+    "function(correlated-propagation)",
+    "function(normalize)",
+    "module(module-inline)",
+    "function(jump-threading)",
+    "function(vector-combine)",
+    "function(infer-alignment)",
+    "module(globalopt)",
+    "module(scc-oz-module-inliner)",
+    "function(consthoist)",
+    "function(slsr)",
+    "function(separate-const-offset-from-gep)"
+  ],
+  "total_baseline": 152598,
+  "total_optimized": 137039,
+  "overall_reduction_rate": 0.10196070721765685,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 22
+}

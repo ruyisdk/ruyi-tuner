@@ -1,0 +1,14 @@
+pass
+module(ipsccp)
+default<O1>
+function(mergereturn)
+function(constraint-elimination)
+function(break-crit-edges)
+function(prof-inject)
+function(sandbox-vectorizer)
+function(normalize)
+module(inliner-wrapper-no-mandatory-first)
+loop(loop-reduce)
+function(gvn-hoist)
+function(slsr)
+function(dse)

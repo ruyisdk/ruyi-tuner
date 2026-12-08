@@ -1,0 +1,13 @@
+pass
+module(iroutliner)
+function(lower-switch)
+function(gvn-hoist)
+function(sink)
+function(loop-vectorize)
+function(normalize)
+module(brfusion-module)
+module(function-merging)
+module(scc-oz-module-inliner)
+module(attributor)
+function(lcssa)
+module(module-inline)

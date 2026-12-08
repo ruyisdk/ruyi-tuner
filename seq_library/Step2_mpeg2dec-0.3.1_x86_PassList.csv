@@ -1,0 +1,13 @@
+pass
+module(ipsccp)
+cgscc(argpromotion)
+function(lcssa)
+function(brfusion)
+module(attributor)
+function(slp-vectorizer)
+function(gvn-hoist)
+module(function-merging)
+module(rewrite-symbols)
+module(iroutliner)
+function(gvn-sink)
+module(module-inline)

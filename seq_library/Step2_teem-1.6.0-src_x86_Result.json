@@ -1,0 +1,28 @@
+{
+  "project_name": "teem-1.6.0-src_x86",
+  "path": [
+    "function(lower-switch)",
+    "module(iroutliner)",
+    "function(sccp)",
+    "function(lcssa)",
+    "cgscc(attributor-cgscc)",
+    "function(slp-vectorizer)",
+    "function(irce)",
+    "function(gvn-sink)",
+    "function(jump-threading)",
+    "module(constmerge)",
+    "function(normalize)",
+    "module(cfmelder-codesize)",
+    "function(break-crit-edges)",
+    "module(scc-oz-module-inliner)",
+    "function(break-crit-edges)",
+    "function(gvn-hoist)",
+    "cgscc(argpromotion)"
+  ],
+  "total_baseline": 1033260,
+  "total_optimized": 940170,
+  "overall_reduction_rate": 0.09009349050577783,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 293
+}

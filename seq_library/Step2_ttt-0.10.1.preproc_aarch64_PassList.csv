@@ -1,0 +1,9 @@
+pass
+function(consthoist)
+function(slp-vectorizer)
+module(brfusion-module)
+module(attributor)
+function(prof-inject)
+loop(loop-reduce)
+default<O2>
+module(constmerge)

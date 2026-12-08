@@ -1,0 +1,23 @@
+{
+  "project_name": "mpeg2dec-0.3.1_x86",
+  "path": [
+    "module(ipsccp)",
+    "cgscc(argpromotion)",
+    "function(lcssa)",
+    "function(brfusion)",
+    "module(attributor)",
+    "function(slp-vectorizer)",
+    "function(gvn-hoist)",
+    "module(function-merging)",
+    "module(rewrite-symbols)",
+    "module(iroutliner)",
+    "function(gvn-sink)",
+    "module(module-inline)"
+  ],
+  "total_baseline": 63953,
+  "total_optimized": 47328,
+  "overall_reduction_rate": 0.2599565305771426,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 29
+}

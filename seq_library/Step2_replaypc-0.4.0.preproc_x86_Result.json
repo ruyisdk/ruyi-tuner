@@ -1,0 +1,21 @@
+{
+  "project_name": "replaypc-0.4.0.preproc_x86",
+  "path": [
+    "module(function-merging)",
+    "module(attributor)",
+    "function(speculative-execution)",
+    "function(normalize)",
+    "function(break-crit-edges)",
+    "function(irce)",
+    "module(constmerge)",
+    "function(mergereturn)",
+    "function(gvn-hoist)",
+    "function(dse)"
+  ],
+  "total_baseline": 59743,
+  "total_optimized": 59201,
+  "overall_reduction_rate": 0.009072192558123963,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 38
+}

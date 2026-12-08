@@ -1,0 +1,30 @@
+{
+  "project_name": "teem-1.6.0-src_riscv",
+  "path": [
+    "module(mergefunc)",
+    "function(gvn-sink)",
+    "function(lower-switch)",
+    "module(iroutliner)",
+    "module(mergefunc)",
+    "function(normalize)",
+    "function(chr)",
+    "module(scc-oz-module-inliner)",
+    "function(prof-inject)",
+    "function(load-store-vectorizer)",
+    "function(instcombine)",
+    "function(infer-alignment)",
+    "function(lcssa)",
+    "module(attributor)",
+    "cgscc(attributor-cgscc)",
+    "function(sink)",
+    "module(module-inline)",
+    "function(separate-const-offset-from-gep)",
+    "function(break-crit-edges)"
+  ],
+  "total_baseline": 882369,
+  "total_optimized": 799060,
+  "overall_reduction_rate": 0.09441514831096741,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 293
+}

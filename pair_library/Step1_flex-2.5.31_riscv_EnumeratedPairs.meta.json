@@ -1,11 +1,11 @@
 {
   "project_name": "flex-2.5.31_riscv",
-  "pair_count": 630,
+  "pair_count": 911,
   "opt_version": "22.1.0-rc2",
-  "opt_tools_path": "/home/ningning/llvm-project/build-riscv-22.1.0/bin",
+  "opt_tools_path": "/home/ningning/llvm-project/build-riscv-22.1.0-opt/bin",
   "passfile": "auto-generated",
   "count_mode": "obj-size",
   "search_scope": "project",
-  "dataset": "/tmp/ruyituner_ir_itqiz01a",
-  "created": "2026-11-13 10:00:21"
+  "dataset": "/tmp/ruyituner_ir_fxokg8yj",
+  "created": "2026-12-07 05:26:59"
 }

@@ -1,0 +1,26 @@
+{
+  "project_name": "flex-2.5.31_riscv",
+  "path": [
+    "cgscc(inline)",
+    "function(early-cse)",
+    "function(simplifycfg)",
+    "function(irce)",
+    "function(speculative-execution)",
+    "function(loop-unroll)",
+    "function(lcssa)",
+    "function(mergereturn)",
+    "function(gvn-sink)",
+    "function(slsr)",
+    "function(separate-const-offset-from-gep)",
+    "module(dxil-upgrade)",
+    "function(brfusion)",
+    "function(gvn-hoist)",
+    "function(mldst-motion)"
+  ],
+  "total_baseline": 221654,
+  "total_optimized": 210278,
+  "overall_reduction_rate": 0.051323233508080164,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 22
+}

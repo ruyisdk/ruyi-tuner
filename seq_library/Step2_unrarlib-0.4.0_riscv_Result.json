@@ -1,0 +1,26 @@
+{
+  "project_name": "unrarlib-0.4.0_riscv",
+  "path": [
+    "loop(indvars)",
+    "loop(loop-reduce)",
+    "function(gvn-hoist)",
+    "module(scc-oz-module-inliner)",
+    "function(normalize)",
+    "function(prof-inject)",
+    "default<O1>",
+    "function(nary-reassociate)",
+    "function(normalize)",
+    "function(nary-reassociate)",
+    "module(attributor)",
+    "module(scc-oz-module-inliner)",
+    "function(load-store-vectorizer)",
+    "function(separate-const-offset-from-gep)",
+    "function(irce)"
+  ],
+  "total_baseline": 15240,
+  "total_optimized": 13392,
+  "overall_reduction_rate": 0.12125984251968504,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 3
+}

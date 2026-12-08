@@ -1,0 +1,26 @@
+{
+  "project_name": "compiler_riscv",
+  "path": [
+    "function(reassociate)",
+    "function(slsr)",
+    "function(normalize)",
+    "function(gvn-sink)",
+    "module(iroutliner)",
+    "module(iroutliner)",
+    "function(jump-threading)",
+    "function(gvn-sink)",
+    "module(iroutliner)",
+    "module(globalopt)",
+    "module(ipsccp)",
+    "function(gvn)",
+    "module(module-inline)",
+    "cgscc(argpromotion)",
+    "function(separate-const-offset-from-gep)"
+  ],
+  "total_baseline": 29453,
+  "total_optimized": 26027,
+  "overall_reduction_rate": 0.11632091807286185,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 6
+}

@@ -1,0 +1,24 @@
+{
+  "project_name": "replaypc-0.4.0.preproc_aarch64",
+  "path": [
+    "module(function-merging)",
+    "module(attributor)",
+    "function(speculative-execution)",
+    "function(instcombine)",
+    "function(irce)",
+    "module(constmerge)",
+    "module(fatlto-cleanup)",
+    "function(sink)",
+    "function(gvn-hoist)",
+    "module(attributor)",
+    "function(gvn-sink)",
+    "function(dse)",
+    "function(slp-vectorizer)"
+  ],
+  "total_baseline": 61034,
+  "total_optimized": 57076,
+  "overall_reduction_rate": 0.06484910050135989,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 38
+}

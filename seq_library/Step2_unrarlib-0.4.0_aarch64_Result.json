@@ -1,0 +1,21 @@
+{
+  "project_name": "unrarlib-0.4.0_aarch64",
+  "path": [
+    "default<O3>",
+    "cgscc(attributor-cgscc)",
+    "function(slp-vectorizer)",
+    "module(scc-oz-module-inliner)",
+    "function(infer-alignment)",
+    "default<O1>",
+    "function(mldst-motion)",
+    "default<Oz>",
+    "function(gvn-hoist)",
+    "function(irce)"
+  ],
+  "total_baseline": 16077,
+  "total_optimized": 14036,
+  "overall_reduction_rate": 0.12695154568638428,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 3
+}

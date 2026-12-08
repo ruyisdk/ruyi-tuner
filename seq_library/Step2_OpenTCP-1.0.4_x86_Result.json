@@ -1,0 +1,19 @@
+{
+  "project_name": "OpenTCP-1.0.4_x86",
+  "path": [
+    "default<O1>",
+    "function(lower-switch)",
+    "function(gvn-hoist)",
+    "function(gvn-sink)",
+    "module(hybrid-brfusion)",
+    "function(sandbox-vectorizer)",
+    "loop(loop-reduce)",
+    "function(loop-unroll)"
+  ],
+  "total_baseline": 35920,
+  "total_optimized": 35128,
+  "overall_reduction_rate": 0.022048997772828507,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 22
+}

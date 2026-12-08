@@ -1,0 +1,29 @@
+{
+  "project_name": "unrarlib-0.4.0_x86",
+  "path": [
+    "cgscc(attributor-cgscc)",
+    "default<Os>",
+    "function(normalize)",
+    "function(slp-vectorizer)",
+    "function(separate-const-offset-from-gep)",
+    "function(normalize)",
+    "function(reassociate)",
+    "module(attributor)",
+    "function(lower-switch)",
+    "module(brfusion-module)",
+    "function(break-crit-edges)",
+    "function(gvn-hoist)",
+    "function(jump-threading)",
+    "function(brfusion)",
+    "function(mldst-motion)",
+    "module(ipsccp)",
+    "function(early-cse)",
+    "function(sink)"
+  ],
+  "total_baseline": 16821,
+  "total_optimized": 14263,
+  "overall_reduction_rate": 0.1520718149931633,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 3
+}

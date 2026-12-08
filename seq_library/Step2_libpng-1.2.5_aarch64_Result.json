@@ -1,0 +1,25 @@
+{
+  "project_name": "libpng-1.2.5_aarch64",
+  "path": [
+    "function(speculative-execution)",
+    "function(normalize)",
+    "function(gvn-sink)",
+    "function(early-cse)",
+    "function(prof-inject)",
+    "function(lcssa)",
+    "cgscc(attributor-cgscc)",
+    "function(irce)",
+    "module(module-inline)",
+    "module(function-merging)",
+    "module(scc-oz-module-inliner)",
+    "function(gvn-hoist)",
+    "default<O2>",
+    "loop(loop-reduce)"
+  ],
+  "total_baseline": 117864,
+  "total_optimized": 108347,
+  "overall_reduction_rate": 0.08074560510418788,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 18
+}

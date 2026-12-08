@@ -1,0 +1,11 @@
+pass
+module(function-merging)
+module(attributor)
+function(speculative-execution)
+function(normalize)
+function(break-crit-edges)
+function(irce)
+module(constmerge)
+function(mergereturn)
+function(gvn-hoist)
+function(dse)

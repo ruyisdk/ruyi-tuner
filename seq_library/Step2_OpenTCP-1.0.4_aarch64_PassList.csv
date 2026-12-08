@@ -1,0 +1,13 @@
+pass
+function(gvn-hoist)
+function(gvn-sink)
+default<O2>
+function(gvn-sink)
+cgscc(attributor-cgscc)
+function(loop-vectorize)
+function(gvn-hoist)
+function(gvn-sink)
+module(ipsccp)
+loop(loop-rotate)
+loop(loop-reduce)
+function(infer-alignment)

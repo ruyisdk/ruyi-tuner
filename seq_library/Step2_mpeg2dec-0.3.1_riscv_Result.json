@@ -1,0 +1,22 @@
+{
+  "project_name": "mpeg2dec-0.3.1_riscv",
+  "path": [
+    "module(scc-oz-module-inliner)",
+    "function(break-crit-edges)",
+    "cgscc(attributor-cgscc)",
+    "function(separate-const-offset-from-gep)",
+    "function(load-store-vectorizer)",
+    "function(reassociate)",
+    "loop(loop-reduce)",
+    "function(instcombine)",
+    "function(gvn-hoist)",
+    "module(constmerge)",
+    "function(dse)"
+  ],
+  "total_baseline": 55417,
+  "total_optimized": 46405,
+  "overall_reduction_rate": 0.16262157821607087,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 29
+}

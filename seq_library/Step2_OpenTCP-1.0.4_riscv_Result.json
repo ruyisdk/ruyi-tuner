@@ -1,0 +1,20 @@
+{
+  "project_name": "OpenTCP-1.0.4_riscv",
+  "path": [
+    "function(gvn-sink)",
+    "function(prof-inject)",
+    "module(ipsccp)",
+    "module(function-merging)",
+    "module(scc-oz-module-inliner)",
+    "function(sink)",
+    "loop(loop-simplifycfg)",
+    "function(gvn-hoist)",
+    "function(infer-alignment)"
+  ],
+  "total_baseline": 39233,
+  "total_optimized": 36479,
+  "overall_reduction_rate": 0.07019600846226391,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 22
+}

@@ -1,0 +1,11 @@
+pass
+default<O3>
+cgscc(attributor-cgscc)
+function(slp-vectorizer)
+module(scc-oz-module-inliner)
+function(infer-alignment)
+default<O1>
+function(mldst-motion)
+default<Oz>
+function(gvn-hoist)
+function(irce)

@@ -1,0 +1,23 @@
+{
+  "project_name": "bzip2-1.0.2_riscv",
+  "path": [
+    "module(module-inline)",
+    "module(iroutliner)",
+    "module(module-inline)",
+    "function(gvn-hoist)",
+    "function(loop-unroll)",
+    "function(prof-inject)",
+    "function(jump-threading)",
+    "cgscc(invalidate<all>)",
+    "function(load-store-vectorizer)",
+    "module(function-merging)",
+    "cgscc(attributor-light-cgscc)",
+    "module(constmerge)"
+  ],
+  "total_baseline": 63505,
+  "total_optimized": 54083,
+  "overall_reduction_rate": 0.14836627037241162,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 9
+}

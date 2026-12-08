@@ -1,0 +1,23 @@
+{
+  "project_name": "jpeg-6b_x86",
+  "path": [
+    "module(iroutliner)",
+    "function(lower-switch)",
+    "function(gvn-hoist)",
+    "function(sink)",
+    "function(loop-vectorize)",
+    "function(normalize)",
+    "module(brfusion-module)",
+    "module(function-merging)",
+    "module(scc-oz-module-inliner)",
+    "module(attributor)",
+    "function(lcssa)",
+    "module(module-inline)"
+  ],
+  "total_baseline": 162085,
+  "total_optimized": 151409,
+  "overall_reduction_rate": 0.06586667489280316,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 67
+}

@@ -1,0 +1,23 @@
+{
+  "project_name": "flex-2.5.31_aarch64",
+  "path": [
+    "function(reg2mem)",
+    "module(scc-oz-module-inliner)",
+    "module(inliner-wrapper-no-mandatory-first)",
+    "module(function-merging)",
+    "cgscc(attributor-cgscc)",
+    "module(brfusion-module)",
+    "function(newgvn)",
+    "function(irce)",
+    "function(gvn-hoist)",
+    "function(gvn-sink)",
+    "module(module-inline)",
+    "function(sroa)"
+  ],
+  "total_baseline": 230841,
+  "total_optimized": 214613,
+  "overall_reduction_rate": 0.07029947019810172,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 22
+}

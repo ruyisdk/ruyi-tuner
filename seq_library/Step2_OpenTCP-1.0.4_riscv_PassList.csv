@@ -1,0 +1,10 @@
+pass
+function(gvn-sink)
+function(prof-inject)
+module(ipsccp)
+module(function-merging)
+module(scc-oz-module-inliner)
+function(sink)
+loop(loop-simplifycfg)
+function(gvn-hoist)
+function(infer-alignment)

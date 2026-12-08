@@ -1,0 +1,16 @@
+pass
+function(reassociate)
+function(normalize)
+function(slsr)
+function(gvn-sink)
+module(iroutliner)
+module(iroutliner)
+function(jump-threading)
+module(fatlto-cleanup)
+module(globalopt)
+module(iroutliner)
+module(ipsccp)
+default<Os>
+default<O3>
+function(infer-alignment)
+function(gvn-hoist)

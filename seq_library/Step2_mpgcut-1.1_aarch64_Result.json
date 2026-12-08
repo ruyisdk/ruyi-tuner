@@ -1,0 +1,24 @@
+{
+  "project_name": "mpgcut-1.1_aarch64",
+  "path": [
+    "module(constmerge)",
+    "module(function-merging)",
+    "function(lower-switch)",
+    "module(attributor)",
+    "function(lower-matrix-intrinsics)",
+    "module(ipsccp)",
+    "function(gvn-hoist)",
+    "function(mergereturn)",
+    "module(cfmelder-codesize)",
+    "function(reassociate)",
+    "function(speculative-execution)",
+    "function(correlated-propagation)",
+    "loop(loop-reduce)"
+  ],
+  "total_baseline": 14368,
+  "total_optimized": 11000,
+  "overall_reduction_rate": 0.2344097995545657,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 1
+}

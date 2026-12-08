@@ -1,0 +1,5 @@
+pass
+module(brfusion-module)
+function(prof-inject)
+function(break-crit-edges)
+module(constmerge)

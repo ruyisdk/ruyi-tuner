@@ -1,0 +1,31 @@
+{
+  "project_name": "cg_compiler_opensrc_riscv",
+  "path": [
+    "module(constmerge)",
+    "module(function-merging)",
+    "module(attributor-light)",
+    "module(function-merging)",
+    "function(chr)",
+    "function(early-cse)",
+    "function(gvn-sink)",
+    "default<O3>",
+    "module(attributor)",
+    "function(gvn-hoist)",
+    "function(correlated-propagation)",
+    "function(normalize)",
+    "function(instcombine)",
+    "module(module-inline)",
+    "function(jump-threading)",
+    "function(loop-unroll)",
+    "function(infer-alignment)",
+    "module(globalopt)",
+    "default<O1>",
+    "function(slsr)"
+  ],
+  "total_baseline": 134703,
+  "total_optimized": 128926,
+  "overall_reduction_rate": 0.042886943869104625,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 22
+}

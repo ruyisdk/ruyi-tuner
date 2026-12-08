@@ -1,0 +1,24 @@
+{
+  "project_name": "zlib-1.1.4_x86",
+  "path": [
+    "loop(loop-deletion)",
+    "function(gvn-hoist)",
+    "function(break-crit-edges)",
+    "module(iroutliner)",
+    "function(simplifycfg)",
+    "function(loop-unroll)",
+    "function(normalize)",
+    "function(instcombine)",
+    "function(loop-vectorize)",
+    "function(gvn-sink)",
+    "module(module-inline)",
+    "loop(loop-reduce)",
+    "function(separate-const-offset-from-gep)"
+  ],
+  "total_baseline": 46152,
+  "total_optimized": 44739,
+  "overall_reduction_rate": 0.03061622464898596,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 16
+}

@@ -1,0 +1,15 @@
+{
+  "project_name": "ttt-0.10.1.preproc_riscv",
+  "path": [
+    "module(brfusion-module)",
+    "function(prof-inject)",
+    "function(break-crit-edges)",
+    "module(constmerge)"
+  ],
+  "total_baseline": 17615,
+  "total_optimized": 16799,
+  "overall_reduction_rate": 0.0463241555492478,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 6
+}

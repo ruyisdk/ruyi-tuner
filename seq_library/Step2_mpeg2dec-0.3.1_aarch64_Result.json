@@ -1,0 +1,23 @@
+{
+  "project_name": "mpeg2dec-0.3.1_aarch64",
+  "path": [
+    "cgscc(attributor-cgscc)",
+    "function(declare-to-assign)",
+    "function(slp-vectorizer)",
+    "function(gvn-hoist)",
+    "module(function-merging)",
+    "module(rewrite-symbols)",
+    "module(iroutliner)",
+    "function(gvn-sink)",
+    "module(scc-oz-module-inliner)",
+    "module(globaldce)",
+    "module(declare-runtime-libcalls)",
+    "function(slsr)"
+  ],
+  "total_baseline": 57000,
+  "total_optimized": 41922,
+  "overall_reduction_rate": 0.26452631578947366,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 29
+}

@@ -1,0 +1,26 @@
+{
+  "project_name": "libmspack_aarch64",
+  "path": [
+    "function(irce)",
+    "cgscc(attributor-cgscc)",
+    "module(scc-oz-module-inliner)",
+    "function(sccp)",
+    "function(loop-unroll)",
+    "function(normalize)",
+    "function(gvn-hoist)",
+    "function(instcombine)",
+    "function(lcssa)",
+    "function(sink)",
+    "function(loop-vectorize)",
+    "module(function-merging)",
+    "cgscc(attributor-light-cgscc)",
+    "loop(loop-rotate)",
+    "function(separate-const-offset-from-gep)"
+  ],
+  "total_baseline": 76652,
+  "total_optimized": 68902,
+  "overall_reduction_rate": 0.1011062985962532,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 25
+}

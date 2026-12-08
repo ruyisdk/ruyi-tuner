@@ -1,0 +1,28 @@
+{
+  "project_name": "cg_compiler_opensrc_x86",
+  "path": [
+    "module(constmerge)",
+    "function(gvn)",
+    "module(function-merging)",
+    "function(chr)",
+    "function(early-cse)",
+    "function(gvn-sink)",
+    "function(early-cse)",
+    "module(attributor)",
+    "function(gvn-hoist)",
+    "function(correlated-propagation)",
+    "function(normalize)",
+    "function(instcombine)",
+    "function(simplifycfg)",
+    "module(module-inline)",
+    "function(jump-threading)",
+    "function(loop-unroll)",
+    "module(cfmelder-codesize)"
+  ],
+  "total_baseline": 146116,
+  "total_optimized": 140416,
+  "overall_reduction_rate": 0.039010101563141615,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 22
+}

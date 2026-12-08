@@ -1,0 +1,25 @@
+{
+  "project_name": "replaypc-0.4.0.preproc_riscv",
+  "path": [
+    "module(function-merging)",
+    "module(attributor)",
+    "function(speculative-execution)",
+    "function(normalize)",
+    "function(break-crit-edges)",
+    "module(constmerge)",
+    "function(mergereturn)",
+    "function(gvn-hoist)",
+    "function(dse)",
+    "function(instsimplify)",
+    "function(lower-widenable-condition)",
+    "function(infer-alignment)",
+    "function(slsr)",
+    "function(gvn-sink)"
+  ],
+  "total_baseline": 57175,
+  "total_optimized": 56103,
+  "overall_reduction_rate": 0.01874945343244425,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 38
+}

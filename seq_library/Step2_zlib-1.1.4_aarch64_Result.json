@@ -1,0 +1,24 @@
+{
+  "project_name": "zlib-1.1.4_aarch64",
+  "path": [
+    "module(iroutliner)",
+    "module(scc-oz-module-inliner)",
+    "function(normalize)",
+    "function(gvn-hoist)",
+    "function(gvn)",
+    "function(dce)",
+    "cgscc(attributor-cgscc)",
+    "function(jump-threading)",
+    "function(lcssa)",
+    "function(loop-vectorize)",
+    "loop(loop-reduce)",
+    "function(dse)",
+    "module(function-merging)"
+  ],
+  "total_baseline": 45968,
+  "total_optimized": 42600,
+  "overall_reduction_rate": 0.07326836059867733,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 16
+}

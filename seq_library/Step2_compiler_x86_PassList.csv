@@ -1,0 +1,11 @@
+pass
+function(normalize)
+function(gvn-sink)
+module(iroutliner)
+function(normalize)
+function(loop-unroll)
+function(separate-const-offset-from-gep)
+module(ipsccp)
+module(globalopt)
+cgscc(argpromotion)
+function(callsite-splitting)

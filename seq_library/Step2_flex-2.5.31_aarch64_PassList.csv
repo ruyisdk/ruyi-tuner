@@ -1,0 +1,13 @@
+pass
+function(reg2mem)
+module(scc-oz-module-inliner)
+module(inliner-wrapper-no-mandatory-first)
+module(function-merging)
+cgscc(attributor-cgscc)
+module(brfusion-module)
+function(newgvn)
+function(irce)
+function(gvn-hoist)
+function(gvn-sink)
+module(module-inline)
+function(sroa)

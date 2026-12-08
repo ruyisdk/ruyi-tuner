@@ -1,0 +1,25 @@
+{
+  "project_name": "mpgcut-1.1_x86",
+  "path": [
+    "function(gvn-hoist)",
+    "module(constmerge)",
+    "function(slsr)",
+    "cgscc(attributor-cgscc)",
+    "module(function-merging)",
+    "function(lower-switch)",
+    "module(attributor)",
+    "function(sink)",
+    "function(gvn-sink)",
+    "module(ipsccp)",
+    "function(gvn-hoist)",
+    "function(mergereturn)",
+    "module(cfmelder-codesize)",
+    "function(reassociate)"
+  ],
+  "total_baseline": 14168,
+  "total_optimized": 11254,
+  "overall_reduction_rate": 0.2056747600225861,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 1
+}

@@ -1,0 +1,19 @@
+{
+  "project_name": "ttt-0.10.1.preproc_aarch64",
+  "path": [
+    "function(consthoist)",
+    "function(slp-vectorizer)",
+    "module(brfusion-module)",
+    "module(attributor)",
+    "function(prof-inject)",
+    "loop(loop-reduce)",
+    "default<O2>",
+    "module(constmerge)"
+  ],
+  "total_baseline": 19409,
+  "total_optimized": 18352,
+  "overall_reduction_rate": 0.05445927147199753,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 6
+}

@@ -1,0 +1,23 @@
+{
+  "project_name": "OpenTCP-1.0.4_aarch64",
+  "path": [
+    "function(gvn-hoist)",
+    "function(gvn-sink)",
+    "default<O2>",
+    "function(gvn-sink)",
+    "cgscc(attributor-cgscc)",
+    "function(loop-vectorize)",
+    "function(gvn-hoist)",
+    "function(gvn-sink)",
+    "module(ipsccp)",
+    "loop(loop-rotate)",
+    "loop(loop-reduce)",
+    "function(infer-alignment)"
+  ],
+  "total_baseline": 42495,
+  "total_optimized": 37670,
+  "overall_reduction_rate": 0.11354276973761619,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 22
+}

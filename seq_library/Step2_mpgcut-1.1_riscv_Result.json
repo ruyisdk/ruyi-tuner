@@ -1,0 +1,27 @@
+{
+  "project_name": "mpgcut-1.1_riscv",
+  "path": [
+    "function(slsr)",
+    "function(speculative-execution)",
+    "module(ipsccp)",
+    "function(gvn-sink)",
+    "module(brfusion-module)",
+    "function(gvn-hoist)",
+    "function(brfusion)",
+    "function(nary-reassociate)",
+    "function(gvn)",
+    "module(attributor)",
+    "function(simplifycfg)",
+    "function(break-crit-edges)",
+    "module(constmerge)",
+    "module(brfusion-module)",
+    "function(early-cse)",
+    "function(prof-inject)"
+  ],
+  "total_baseline": 18871,
+  "total_optimized": 10101,
+  "overall_reduction_rate": 0.46473424831752425,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 1
+}

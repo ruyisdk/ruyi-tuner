@@ -1,0 +1,13 @@
+pass
+loop(loop-reduce)
+function(gvn-sink)
+function(sink)
+function(separate-const-offset-from-gep)
+default<O2>
+function(fix-irreducible)
+function(sandbox-vectorizer)
+function(break-crit-edges)
+module(constmerge)
+function(normalize)
+module(iroutliner)
+function(instcombine)

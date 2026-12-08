@@ -1,0 +1,13 @@
+pass
+cgscc(attributor-cgscc)
+function(declare-to-assign)
+function(slp-vectorizer)
+function(gvn-hoist)
+module(function-merging)
+module(rewrite-symbols)
+module(iroutliner)
+function(gvn-sink)
+module(scc-oz-module-inliner)
+module(globaldce)
+module(declare-runtime-libcalls)
+function(slsr)

@@ -1,0 +1,18 @@
+{
+  "project_name": "bzip2-1.0.2_x86",
+  "path": [
+    "module(module-inline)",
+    "default<O1>",
+    "function(lcssa)",
+    "function(mergereturn)",
+    "function(constraint-elimination)",
+    "function(break-crit-edges)",
+    "function(gvn-hoist)"
+  ],
+  "total_baseline": 72659,
+  "total_optimized": 62514,
+  "overall_reduction_rate": 0.13962482280240576,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 9
+}

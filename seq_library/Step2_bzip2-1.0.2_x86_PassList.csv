@@ -1,0 +1,8 @@
+pass
+module(module-inline)
+default<O1>
+function(lcssa)
+function(mergereturn)
+function(constraint-elimination)
+function(break-crit-edges)
+function(gvn-hoist)

@@ -1,0 +1,9 @@
+pass
+default<O1>
+function(lower-switch)
+function(gvn-hoist)
+function(gvn-sink)
+module(hybrid-brfusion)
+function(sandbox-vectorizer)
+loop(loop-reduce)
+function(loop-unroll)

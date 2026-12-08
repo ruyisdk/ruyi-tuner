@@ -46,6 +46,7 @@ RuyiTuner 是一款基于优化协同效应分析的 LLVM 编译优化调优工�
 │   ├── CSiBE_build_summary.txt                    # run_csibe.py 批量运行后各项目实际编译对比阶段输出的汇总
 │   └── CSiBE_build_data.tsv                       # run_csibe.py 批量运行后自动生成的数据表格
 ├── pair_library/       # 协同对库: 保存训练得到的 Step1 协同对供 --reuse_pairs 复用 (当前含 CSiBE v2.1.1 全部 17 个项目 × 3 架构(x86/riscv/aarch64) 共 51 个协同对, 均由 LLVM 22.1.0-rc2 生成, 每个 CSV 配 .meta.json 元数据)
+├── seq_library/        # 序列库: 保存优化阶段找到的 Step2 pass 序列供 --reuse_seq 复用 (当前含 CSiBE v2.1.1 全部 17 个项目 × 3 架构共 51 条 Os 序列, 均为 LLVM 22.1.0-rc2 的 build-*-22.1.0-opt 工具链生成, 每条 PassList.csv 配 Result.json 记录基线与缩减率)
 ├── passes_examples/    # pass列表的一些示例文件
 │   ├── passes_21.1.8.txt              # 手动筛选的LLVM 21.1.8版本的pass列表
 │   ├── passes_22.1.0.txt              # 手动筛选的LLVM 22.1.0版本的pass列表
@@ -150,9 +151,9 @@ python3 ruyituner.py \
 - `--passfile`: (可选) 训练用的pass列表文件；不提供时由train.py自动生成（默认不写文件）
 - `--paircsv`: (可选) 优化用的协同对CSV，默认`<output_dir>/Step1_<项目名>_<架构>_EnumeratedPairs.csv`
 - `--reuse_pairs`: (可选) 布尔开关（默认false），传入即复用已有协同对跳过训练、直接进行GA优化；首次运行（不带本开关）训练得到的 Step1 协同对文件可留在 `output/` 不动，也可保存到 `pair_library/` 协同对库长期留存，第二次运行加本开关即可复用；复用文件由优化工具链架构与项目名自动匹配——候选架构依次取优化工具链opt的默认目标架构与数据集.ll内嵌triple的架构，按`Step1_<项目名>_<架构>_EnumeratedPairs.csv`命名在`--pair_library`目录与`output/`中依次查找（`pair_library/` 当前保存 CSiBE v2.1.1 全部 17 个项目 × 3 架构共 51 个协同对，均由 LLVM 22.1.0-rc2 工具链生成）；与`--paircsv`不能同时使用；复用前会检查协同对中的pass是否都存在于当前优化工具链opt的注册表、文件名架构后缀与数据集架构是否一致、以及伴随元数据(.meta.json)中的opt版本，不一致时输出警告（全部pass均不存在时报错退出）；`--input_type c`时C→IR编译仍会执行（GA评分需要.ll与基线清单）
-- `--pair_library`: (可选) 协同对库存放目录，默认`<项目根目录>/pair_library`（仅`--reuse_pairs`时使用）；仓库自带的该目录现含 CSiBE v2.1.1 全部 17 个项目 × 3 架构共 51 个 Step1 协同对（CSV 与 .meta.json 成对，均由 LLVM 22.1.0-rc2 生成，协同对合计 19120 条：x86 6524、riscv 6992、aarch64 5604）
+- `--pair_library`: (可选) 协同对库存放目录，默认`<项目根目录>/pair_library`（仅`--reuse_pairs`时使用）；仓库自带的该目录现含 CSiBE v2.1.1 全部 17 个项目 × 3 架构共 51 个 Step1 协同对（CSV 与 .meta.json 成对，由 LLVM 22.1.0-rc2 的 `build-{x86,riscv,aarch64}-22.1.0-opt` 优化工具链以 `--count_mode obj-size`、`--search_scope project`、`--opt-level Os` 口径生成，协同对合计 29531 条：x86 10765、riscv 10875、aarch64 7891）
 - `--reuse_seq`: (可选) 布尔开关（默认false），传入即复用已有 Step2 pass 序列跳过训练与GA优化、直接重做实际编译对比（仅`--input_type c` 且 `--search_scope project`，因为只有该流程会写出 Step2 序列）；序列文件由优化工具链架构与项目名自动匹配——按`Step2_<项目名>_<架构>_PassList.csv`命名在`--seq_library`目录与`output/`中依次查找；基线优先复用同名配套的`Step2_<项目名>_<架构>_Result.json`，文件缺失、无法解析或其中`opt_level`与本次`--opt-level`不一致时，按基线清单现场用 `clang -O<level> -c` 重算（与GA评分口径一致）；复用前会检查序列中的pass是否都存在于当前优化工具链opt的注册表、文件名架构后缀与数据集架构是否一致、Result.json中的优化等级/序列内容/文件数与本次是否一致，不一致时输出警告（全部pass均不存在时报错退出）；与`--reuse_pairs`/`--only_train`/`--only_run`不能同时使用；C→IR编译仍会执行（实际编译对比需要.ll与基线清单）
-- `--seq_library`: (可选) 优化序列库存放目录（仅`--reuse_seq`时使用，无默认值，不传时只在`output/`中查找）
+- `--seq_library`: (可选) 优化序列库存放目录（仅`--reuse_seq`时使用，无默认值，不传时只在`output/`中查找）；仓库自带的 `seq_library/` 现含 CSiBE v2.1.1 全部 17 个项目 × 3 架构共 51 条 Step2 序列（`Step2_<项目名>_<架构>_PassList.csv` 与配套的 `_Result.json` 成对），全部由 `build-{x86,riscv,aarch64}-22.1.0-opt` 优化工具链在 `--opt-level Os`、`--count_mode obj-size`、`--search_scope project` 口径下生成；库内序列固定为 Os 口径，用其它 `--opt-level` 复用时基线会按该等级现场重算（并打印提示）
 - `--num_workers`: (可选) 训练并行线程数，默认16
 - `--opt-level`: (可选) GA基线评分的优化等级O0/O1/O2/O3/Os/Oz，默认Oz（透传给run.py）
 - `--ir-opt-level`: (可选) C→IR转换时clang的优化等级O0/O1/O2/O3/Os/Oz，缺省与`--opt-level`一致；仅`--input_type c`时生效（GA基线评分与实际编译对比仍使用`--opt-level`）

@@ -1,0 +1,10 @@
+pass
+loop(loop-reduce)
+function(separate-const-offset-from-gep)
+module(attributor)
+function(slp-vectorizer)
+function(gvn-sink)
+function(loop-unroll)
+function(break-crit-edges)
+module(function-merging)
+cgscc(attributor-light-cgscc)

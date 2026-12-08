@@ -1,0 +1,15 @@
+pass
+function(speculative-execution)
+function(normalize)
+function(gvn-sink)
+function(early-cse)
+function(prof-inject)
+function(lcssa)
+cgscc(attributor-cgscc)
+function(irce)
+module(module-inline)
+module(function-merging)
+module(scc-oz-module-inliner)
+function(gvn-hoist)
+default<O2>
+loop(loop-reduce)

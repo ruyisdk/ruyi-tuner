@@ -1,0 +1,24 @@
+{
+  "project_name": "bzip2-1.0.2_aarch64",
+  "path": [
+    "module(ipsccp)",
+    "default<O1>",
+    "function(mergereturn)",
+    "function(constraint-elimination)",
+    "function(break-crit-edges)",
+    "function(prof-inject)",
+    "function(sandbox-vectorizer)",
+    "function(normalize)",
+    "module(inliner-wrapper-no-mandatory-first)",
+    "loop(loop-reduce)",
+    "function(gvn-hoist)",
+    "function(slsr)",
+    "function(dse)"
+  ],
+  "total_baseline": 69809,
+  "total_optimized": 58609,
+  "overall_reduction_rate": 0.1604377659041098,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 9
+}

@@ -1,0 +1,21 @@
+{
+  "project_name": "compiler_x86",
+  "path": [
+    "function(normalize)",
+    "function(gvn-sink)",
+    "module(iroutliner)",
+    "function(normalize)",
+    "function(loop-unroll)",
+    "function(separate-const-offset-from-gep)",
+    "module(ipsccp)",
+    "module(globalopt)",
+    "cgscc(argpromotion)",
+    "function(callsite-splitting)"
+  ],
+  "total_baseline": 29624,
+  "total_optimized": 27099,
+  "overall_reduction_rate": 0.0852349446394815,
+  "opt_level": "Os",
+  "count_mode": "obj-size",
+  "file_count": 6
+}

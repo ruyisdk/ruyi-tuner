@@ -1,0 +1,13 @@
+pass
+module(module-inline)
+module(iroutliner)
+module(module-inline)
+function(gvn-hoist)
+function(loop-unroll)
+function(prof-inject)
+function(jump-threading)
+cgscc(invalidate<all>)
+function(load-store-vectorizer)
+module(function-merging)
+cgscc(attributor-light-cgscc)
+module(constmerge)

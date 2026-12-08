@@ -1,0 +1,12 @@
+pass
+module(scc-oz-module-inliner)
+function(break-crit-edges)
+cgscc(attributor-cgscc)
+function(separate-const-offset-from-gep)
+function(load-store-vectorizer)
+function(reassociate)
+loop(loop-reduce)
+function(instcombine)
+function(gvn-hoist)
+module(constmerge)
+function(dse)
